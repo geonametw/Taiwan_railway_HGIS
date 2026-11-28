@@ -7,6 +7,8 @@
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <!-- docx.js：於瀏覽器端直接封裝標準 .docx Word 表格 -->
+  <script src="https://cdn.jsdelivr.net/npm/docx@8.5.0/build/index.umd.js"></script>
   <style>
     @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+TC:wght@400;500;700&display=swap');
 
@@ -155,6 +157,9 @@
         <button id="renderAllBtn" class="bg-amber-600 hover:bg-amber-500 text-xs font-semibold px-2.5 py-1.5 rounded-lg transition">
           渲染目前所有地圖
         </button>
+        <button id="exportDocxBtn" class="bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-xs font-bold px-3 py-1.5 rounded-lg shadow transition">
+          ⬇ 匯出壓縮 Word (.docx)
+        </button>
         <button id="printBtn" class="bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold px-3 py-1.5 rounded-lg transition">
           列印 / 另存 PDF
         </button>
@@ -205,15 +210,29 @@
           <option value="google_hybrid">Google 衛星混合</option>
           <option value="osm">OpenStreetMap</option>
         </select>
+
+        <select id="compressSelect" class="bg-slate-900 border border-slate-600 rounded-md px-2 py-1 text-slate-100" title="控制匯出 Word 時的地圖 JPEG 壓縮率">
+          <option value="ultra">Word 極致壓縮（50% 品質）</option>
+          <option value="balanced" selected>Word 高壓縮防當機（62% 品質）</option>
+          <option value="clear">Word 清晰中壓縮（76% 品質）</option>
+        </select>
       </div>
     </div>
   </header>
 
   <!-- 狀態提示列 -->
   <div class="no-print max-w-5xl mx-auto px-3 pt-3">
-    <div id="statusBar" class="bg-white border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-600 flex flex-wrap items-center justify-between gap-2 shadow-sm">
-      <span id="statusText">正在初始化並嘗試讀取 ./data.json...</span>
-      <span id="renderProgress" class="font-medium text-sky-700"></span>
+    <div id="statusBar" class="bg-white border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-600 shadow-sm">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <span id="statusText">正在初始化並嘗試讀取 ./data.json...</span>
+        <span id="renderProgress" class="font-medium text-sky-700"></span>
+      </div>
+      <div id="docxProgressWrap" class="hidden mt-2">
+        <div class="w-full bg-slate-200 rounded-full h-2 overflow-hidden">
+          <div id="docxProgressBar" class="bg-blue-600 h-2 transition-all duration-150" style="width: 0%;"></div>
+        </div>
+        <div id="docxProgressDetail" class="text-[11px] text-slate-500 mt-1"></div>
+      </div>
     </div>
   </div>
 
@@ -250,6 +269,7 @@
       layoutMode: "table",   // "table" | "two-col"
       mapHeight: 112,        // px
       basemap: "google_muted",
+      isExporting: false,
       mapInstances: new Map(), // key -> { map, tileLayer }
       observer: null
     };
@@ -257,6 +277,7 @@
     const els = {
       fileInput: document.getElementById("fileInput"),
       renderAllBtn: document.getElementById("renderAllBtn"),
+      exportDocxBtn: document.getElementById("exportDocxBtn"),
       printBtn: document.getElementById("printBtn"),
       jsonPathInput: document.getElementById("jsonPathInput"),
       reloadBtn: document.getElementById("reloadBtn"),
@@ -265,479 +286,18 @@
       layoutSelect: document.getElementById("layoutSelect"),
       heightSelect: document.getElementById("heightSelect"),
       basemapSelect: document.getElementById("basemapSelect"),
+      compressSelect: document.getElementById("compressSelect"),
       statusText: document.getElementById("statusText"),
       renderProgress: document.getElementById("renderProgress"),
+      docxProgressWrap: document.getElementById("docxProgressWrap"),
+      docxProgressBar: document.getElementById("docxProgressBar"),
+      docxProgressDetail: document.getElementById("docxProgressDetail"),
       summaryMeta: document.getElementById("summaryMeta"),
       outputContainer: document.getElementById("outputContainer"),
       emptyState: document.getElementById("emptyState"),
       toast: document.getElementById("toast")
     };
-
-    const TILE_PROVIDERS = {
-      google_muted: {
-        url: "https://mt1.google.com/vt/lyrs=m&x={x}&y={y}&z={z}",
-        attribution: "Google",
-        muted: true
-      },
-      google_road: {
-        url: "https://mt1.google.com/vt/lyrs=m&x={x}&y={y}&z={z}",
-        attribution: "Google",
-        muted: false
-      },
-      google_hybrid: {
-        url: "https://mt1.google.com/vt/lyrs=y&x={x}&y={y}&z={z}",
-        attribution: "Google",
-        muted: false
-      },
-      osm: {
-        url: "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
-        attribution: "OSM",
-        muted: false
-      }
-    };
-
-    let toastTimer = null;
-    function showToast(msg, duration = 2600) {
-      els.toast.textContent = msg;
-      els.toast.classList.remove("opacity-0", "pointer-events-none");
-      clearTimeout(toastTimer);
-      toastTimer = setTimeout(() => {
-        els.toast.classList.add("opacity-0", "pointer-events-none");
-      }, duration);
-    }
-
-    // =========================================================================
-    // 2. 幾何運算與輔助函式（Haversine 距離與自然排序）
-    // =========================================================================
-    function haversineKm(lat1, lon1, lat2, lon2) {
-      const R = 6371.0088;
-      const toRad = d => (d * Math.PI) / 180;
-      const dLat = toRad(lat2 - lat1);
-      const dLon = toRad(lon2 - lon1);
-      const a =
-        Math.sin(dLat / 2) ** 2 +
-        Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
-      return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-    }
-
-    /**
-     * 計算單一 LineString（[lng, lat][]）之長度（公里）
-     */
-    function calcLineLengthKm(coords) {
-      let km = 0;
-      for (let i = 1; i < coords.length; i++) {
-        const [lon1, lat1] = coords[i - 1];
-        const [lon2, lat2] = coords[i];
-        if (Number.isFinite(lat1) && Number.isFinite(lon1) && Number.isFinite(lat2) && Number.isFinite(lon2)) {
-          km += haversineKm(lat1, lon1, lat2, lon2);
-        }
-      }
-      return km;
-    }
-
-    /**
-     * 依 A1, A1-2, A2, ..., A10, B1 等自然規則排序路線編號
-     */
-    function compareRouteId(a, b) {
-      const parse = (id) => {
-        const m = String(id).match(/^([A-I])(\d+)(?:-(.+))?$/i);
-        if (!m) return { zone: "Z", num: 999999, sub: String(id) };
-        return { zone: m[1].toUpperCase(), num: parseInt(m[2], 10), sub: m[3] || "" };
-      };
-      const pa = parse(a);
-      const pb = parse(b);
-      if (pa.zone !== pb.zone) return pa.zone.localeCompare(pb.zone);
-      if (pa.num !== pb.num) return pa.num - pb.num;
-      if (pa.sub === pb.sub) return 0;
-      if (!pa.sub) return -1;
-      if (!pb.sub) return 1;
-      const na = parseInt(pa.sub, 10);
-      const nb = parseInt(pb.sub, 10);
-      if (!isNaN(na) && !isNaN(nb) && na !== nb) return na - nb;
-      return pa.sub.localeCompare(pb.sub, "zh-Hant");
-    }
-
-    function escapeHtml(str) {
-      return String(str ?? "")
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;")
-        .replace(/"/g, "&quot;");
-    }
-
-    function getRegionCode(routeId) {
-      const m = String(routeId || "").match(/^([A-I])\d/i);
-      return m ? m[1].toUpperCase() : "OTHER";
-    }
-
-    // =========================================================================
-    // 3. 解析 data.json（支援 { data: { features, names } } 與標準 FeatureCollection）
-    // =========================================================================
-    function extractFeaturesAndNames(raw) {
-      let features = [];
-      let namesMap = {};
-
-      if (raw && raw.data && Array.isArray(raw.data.features)) {
-        features = raw.data.features;
-        namesMap = raw.data.names || {};
-      } else if (raw && Array.isArray(raw.features)) {
-        features = raw.features;
-        namesMap = raw.names || {};
-      } else if (Array.isArray(raw)) {
-        features = raw;
-      }
-
-      return { features, namesMap };
-    }
-
-    function parseRoutesFromJson(raw) {
-      const { features, namesMap } = extractFeaturesAndNames(raw);
-      const routeMap = new Map();
-
-      for (const feat of features) {
-        if (!feat || !feat.geometry) continue;
-        const gType = feat.geometry.type;
-        if (gType !== "LineString" && gType !== "MultiLineString") continue;
-
-        const props = feat.properties || {};
-        const lineType = String(props.line_type || "主線");
-        if (lineType === "車站") continue;
-
-        const routeId = String(props.route_id || props.id || props.code || "").trim();
-        if (!routeId) continue;
-
-        // 取出所有折線陣列（[lng, lat][]）
-        const rawLines = gType === "LineString"
-          ? [feat.geometry.coordinates]
-          : feat.geometry.coordinates;
-
-        const validLines = (rawLines || []).filter(line => Array.isArray(line) && line.length >= 2);
-        if (validLines.length === 0) continue;
-
-        if (!routeMap.has(routeId)) {
-          routeMap.set(routeId, {
-            id: routeId,
-            region: getRegionCode(routeId),
-            name: namesMap[routeId] || props.name || routeId,
-            period: (props.period && props.period !== "未知") ? String(props.period) : "",
-            types: new Set(),
-            segments: [], // { lineType, coords }
-            mainKm: 0,
-            oldKm: 0,
-            totalKm: 0,
-            pointCount: 0
-          });
-        }
-
-        const entry = routeMap.get(routeId);
-        // 優先採用主線名稱與有效年代
-        if (!entry.name && props.name) entry.name = props.name;
-        if (!entry.period && props.period && props.period !== "未知") {
-          entry.period = String(props.period);
-        }
-
-        const normalizedType = lineType.includes("舊")
-          ? "舊線"
-          : (lineType.includes("副") || lineType.includes("支"))
-            ? "副/支線"
-            : "主線";
-        entry.types.add(normalizedType);
-
-        for (const coords of validLines) {
-          const km = calcLineLengthKm(coords);
-          entry.segments.push({ lineType: normalizedType, coords });
-          entry.totalKm += km;
-          if (normalizedType === "舊線") entry.oldKm += km;
-          else entry.mainKm += km;
-          entry.pointCount += coords.length;
-        }
-      }
-
-      const routes = Array.from(routeMap.values()).map(r => ({
-        ...r,
-        types: Array.from(r.types).sort((a, b) => {
-          const order = { "主線": 1, "副/支線": 2, "舊線": 3 };
-          return (order[a] || 9) - (order[b] || 9);
-        })
-      }));
-
-      routes.sort((a, b) => compareRouteId(a.id, b.id));
-      return routes;
-    }
-
-    // =========================================================================
-    // 4. 清理與建立 Leaflet 迷你地圖
-    // =========================================================================
-    function clearAllMaps() {
-      if (state.observer) {
-        state.observer.disconnect();
-        state.observer = null;
-      }
-      for (const { map } of state.mapInstances.values()) {
-        try { map.remove(); } catch (_) {}
-      }
-      state.mapInstances.clear();
-    }
-
-    function updateRenderProgress() {
-      const total = state.filteredRoutes.length;
-      const done = state.mapInstances.size;
-      els.renderProgress.textContent = total > 0
-        ? `已載入地圖：${done} / ${total}`
-        : "";
-    }
-
-    function initRouteMap(route, containerEl) {
-      if (!containerEl || state.mapInstances.has(route.id)) return;
-
-      const provider = TILE_PROVIDERS[state.basemap] || TILE_PROVIDERS.google_muted;
-      containerEl.innerHTML = "";
-      containerEl.classList.toggle("muted-tiles", Boolean(provider.muted));
-
-      const map = L.map(containerEl, {
-        zoomControl: false, // 精簡版預設隱藏 +/- 鈕，不遮擋小地圖
-        attributionControl: true,
-        scrollWheelZoom: false,
-        dragging: true,
-        doubleClickZoom: false,
-        boxZoom: false,
-        preferCanvas: true
-      });
-      map.attributionControl.setPrefix(false);
-
-      const tileLayer = L.tileLayer(provider.url, {
-        maxZoom: 19,
-        attribution: provider.attribution,
-        crossOrigin: true
-      }).addTo(map);
-
-      // 公制比例尺
-      L.control.scale({
-        position: "bottomleft",
-        imperial: false,
-        metric: true,
-        maxWidth: 75
-      }).addTo(map);
-
-      const bounds = L.latLngBounds([]);
-
-      // 先繪舊線，再繪副/支線，最後繪主線確保主線在最上層
-      const drawOrder = { "舊線": 1, "副/支線": 2, "主線": 3 };
-      const sortedSegs = [...route.segments].sort(
-        (a, b) => (drawOrder[a.lineType] || 0) - (drawOrder[b.lineType] || 0)
-      );
-
-      for (const seg of sortedSegs) {
-        const latlngs = seg.coords.map(([lng, lat]) => [lat, lng]);
-        latlngs.forEach(pt => bounds.extend(pt));
-
-        let style;
-        if (seg.lineType === "舊線") {
-          style = { color: "#334155", weight: 2.2, opacity: 0.85, dashArray: "5, 4" };
-        } else if (seg.lineType === "副/支線") {
-          style = { color: "#2563eb", weight: 2.8, opacity: 0.92 };
-        } else {
-          style = { color: "#ea580c", weight: 3.2, opacity: 0.95 };
-        }
-
-        L.polyline(latlngs, style).addTo(map);
-
-        // 起訖小端點（主線與副/支線標示起迄點）
-        if (seg.lineType !== "舊線" && latlngs.length >= 2) {
-          L.circleMarker(latlngs[0], {
-            radius: 3, color: "#ffffff", weight: 1, fillColor: "#16a34a", fillOpacity: 1
-          }).addTo(map);
-          L.circleMarker(latlngs[latlngs.length - 1], {
-            radius: 3, color: "#ffffff", weight: 1, fillColor: "#dc2626", fillOpacity: 1
-          }).addTo(map);
-        }
-      }
-
-      if (bounds.isValid()) {
-        map.fitBounds(bounds, { padding: [12, 14], maxZoom: 16 });
-      } else {
-        map.setView([23.7, 120.9], 7);
-      }
-
-      state.mapInstances.set(route.id, { map, tileLayer, containerEl });
-      updateRenderProgress();
-    }
-
-    // =========================================================================
-    // 5. 繪製精簡表格（單欄連續表 / 雙欄並排）
-    // =========================================================================
-    function renderTypePills(types) {
-      return types.map(t => {
-        if (t === "主線") {
-          return `<span class="type-pill bg-orange-50 text-orange-700 border-orange-300">主</span>`;
-        }
-        if (t === "副/支線") {
-          return `<span class="type-pill bg-blue-50 text-blue-700 border-blue-300">副</span>`;
-        }
-        return `<span class="type-pill bg-slate-100 text-slate-700 border-slate-300">舊</span>`;
-      }).join("");
-    }
-
-    function formatLengthText(r) {
-      const totalStr = `${r.totalKm.toFixed(2)} km`;
-      if (r.mainKm > 0 && r.oldKm > 0) {
-        return `<span class="font-bold text-slate-900">${totalStr}</span> <span class="text-[10px] text-slate-500">(主副${r.mainKm.toFixed(1)}+舊${r.oldKm.toFixed(1)})</span>`;
-      }
-      return `<span class="font-bold text-slate-900">${totalStr}</span>`;
-    }
-
-    function renderOutput() {
-      clearAllMaps();
-
-      const region = els.regionFilter.value;
-      const kw = els.searchInput.value.trim().toLowerCase();
-
-      state.filteredRoutes = state.allRoutes.filter(r => {
-        if (region !== "ALL" && r.region !== region) return false;
-        if (kw) {
-          const hay = `${r.id} ${r.name} ${r.period}`.toLowerCase();
-          if (!hay.includes(kw)) return false;
-        }
-        return true;
-      });
-
-      const totalKm = state.filteredRoutes.reduce((s, r) => s + r.totalKm, 0);
-      els.summaryMeta.textContent =
-        `來源：${state.sourceLabel}｜分區：${region}｜共 ${state.filteredRoutes.length} 條｜總長：${totalKm.toFixed(2)} km`;
-
-      if (state.filteredRoutes.length === 0) {
-        els.outputContainer.innerHTML = "";
-        els.emptyState.classList.remove("hidden");
-        updateRenderProgress();
-        return;
-      }
-
-      els.emptyState.classList.add("hidden");
-      const h = state.mapHeight;
-
-      if (state.layoutMode === "table") {
-        // 單欄連續表格：整份共用一個表頭（列印時每頁自動重複一次）
-        const rowsHtml = state.filteredRoutes.map(r => `
-          <tr>
-            <td class="align-middle">
-              <div class="font-bold text-xs text-slate-900 leading-tight">${escapeHtml(r.id)}</div>
-              <div class="mt-0.5">${renderTypePills(r.types)}</div>
-            </td>
-            <td class="align-middle">
-              <div class="font-bold text-xs text-slate-900 leading-snug">${escapeHtml(r.name)}</div>
-              <div class="text-[11px] text-slate-700 mt-0.5">長：${formatLengthText(r)}</div>
-              ${r.period ? `<div class="text-[10px] text-slate-500 mt-0.5">${escapeHtml(r.period)}</div>` : ""}
-            </td>
-            <td class="p-1">
-              <div
-                class="mini-map-box border border-slate-300"
-                style="height:${h}px;"
-                data-route-id="${escapeHtml(r.id)}"
-              >
-                <div class="w-full h-full flex items-center justify-center text-[11px] text-slate-500">
-                  捲動至此載入地圖...
-                </div>
-              </div>
-            </td>
-          </tr>
-        `).join("");
-
-        els.outputContainer.innerHTML = `
-          <table class="report-table">
-            <colgroup>
-              <col style="width: 58px;" />
-              <col style="width: 145px;" />
-              <col />
-            </colgroup>
-            <thead>
-              <tr>
-                <th>編號</th>
-                <th>線名／長度</th>
-                <th>數化結果（Google Maps 底圖・比例尺）</th>
-              </tr>
-            </thead>
-            <tbody>${rowsHtml}</tbody>
-          </table>
-        `;
-      } else {
-        // 雙欄並排模式：一頁 A4 可排 10~12 條
-        const cardsHtml = state.filteredRoutes.map(r => `
-          <div class="two-col-card">
-            <div class="flex items-center justify-between gap-1 bg-slate-100 border-b border-slate-300 px-2 py-1">
-              <div class="truncate">
-                <span class="font-bold text-xs text-slate-900 mr-1">${escapeHtml(r.id)}</span>
-                <span class="font-semibold text-xs text-slate-800">${escapeHtml(r.name)}</span>
-              </div>
-              <div class="shrink-0 text-[10px] text-slate-700 font-bold">
-                ${r.totalKm.toFixed(2)} km
-              </div>
-            </div>
-            <div
-              class="mini-map-box"
-              style="height:${h}px;"
-              data-route-id="${escapeHtml(r.id)}"
-            >
-              <div class="w-full h-full flex items-center justify-center text-[10px] text-slate-500">
-                捲動載入...
-              </div>
-            </div>
-          </div>
-        `).join("");
-
-        els.outputContainer.innerHTML = `<div class="two-col-grid">${cardsHtml}</div>`;
-      }
-
-      // 綁定 IntersectionObserver 懶載入可視範圍內的地圖
-      const routeLookup = new Map(state.filteredRoutes.map(r => [r.id, r]));
-      const mapBoxes = els.outputContainer.querySelectorAll(".mini-map-box");
-
-      state.observer = new IntersectionObserver((entries) => {
-        for (const entry of entries) {
-          if (entry.isIntersecting) {
-            const box = entry.target;
-            const id = box.getAttribute("data-route-id");
-            const route = routeLookup.get(id);
-            if (route) initRouteMap(route, box);
-            state.observer.unobserve(box);
-          }
-        }
-      }, { rootMargin: "250px 0px" });
-
-      mapBoxes.forEach(box => state.observer.observe(box));
-      updateRenderProgress();
-    }
-
-    /**
-     * 批次渲染目前篩選清單中的所有地圖（供列印／另存 PDF 前執行）
-     */
-    async function renderAllFilteredMaps() {
-      const routeLookup = new Map(state.filteredRoutes.map(r => [r.id, r]));
-      const boxes = Array.from(els.outputContainer.querySelectorAll(".mini-map-box"))
-        .filter(b => !state.mapInstances.has(b.getAttribute("data-route-id")));
-
-      if (boxes.length === 0) {
-        showToast("目前所有路線地圖均已渲染完成！");
-        return;
-      }
-
-      els.renderAllBtn.disabled = true;
-      els.renderAllBtn.textContent = "渲染中...";
-
-      const batchSize = 8;
-      for (let i = 0; i < boxes.length; i += batchSize) {
-        const slice = boxes.slice(i, i + batchSize);
-        for (const box of slice) {
-          const route = routeLookup.get(box.getAttribute("data-route-id"));
-          if (route) initRouteMap(route, box);
-        }
-        await new Promise(r => setTimeout(r, 35));
-      }
-
-      els.renderAllBtn.disabled = false;
-      els.renderAllBtn.textContent = "渲染目前所有地圖";
-      showToast(`已完成全部 ${state.filteredRoutes.length} 張地圖渲染，建議等待圖磚載入 2 秒後列印！`, 3500);
-    }
-
+// ... existing code ... -->
     function updateBasemapForAll() {
       const provider = TILE_PROVIDERS[state.basemap] || TILE_PROVIDERS.google_muted;
       for (const entry of state.mapInstances.values()) {
@@ -752,94 +312,625 @@
     }
 
     // =========================================================================
-    // 6. 載入 JSON（自動區分 GitHub Pages 與 blob 預覽環境）
+    // 5.5 離屏 Canvas 繪製地圖並壓縮匯出 Word (.docx)
     // =========================================================================
-    function isNonHttpOrigin() {
-      const p = window.location.protocol;
-      return p !== "http:" && p !== "https:";
+    const WORD_COMPRESS_PRESETS = {
+      ultra:    { pixelRatio: 0.95, quality: 0.50, label: "極致壓縮" },
+      balanced: { pixelRatio: 1.20, quality: 0.62, label: "高壓縮" },
+      clear:    { pixelRatio: 1.50, quality: 0.76, label: "清晰壓縮" }
+    };
+
+    // 圖磚快取（相鄰路線共用圖磚可大幅加速匯出，限制上限避免占用過多記憶體）
+    const tileCache = new Map();
+    const MAX_TILE_CACHE = 450;
+
+    function lngToWorldX(lng, zoom) {
+      return ((lng + 180) / 360) * 256 * Math.pow(2, zoom);
     }
 
-    function resolveFetchUrl(rawPath) {
-      const cleanPath = (rawPath || "./data.json").trim();
-      const REMOTE_FALLBACK = "https://geonametw.github.io/Taiwan_railway_HGIS/data.json";
-      if (/^https?:\/\//i.test(cleanPath)) return { url: cleanPath, usedFallback: false };
-      if (isNonHttpOrigin()) return { url: REMOTE_FALLBACK, usedFallback: true };
-      try {
-        return { url: new URL(cleanPath, window.location.href).href, usedFallback: false };
-      } catch {
-        return { url: REMOTE_FALLBACK, usedFallback: true };
+    function latToWorldY(lat, zoom) {
+      const clamped = Math.max(-85.05112878, Math.min(85.05112878, lat));
+      const sin = Math.sin((clamped * Math.PI) / 180);
+      const y = 0.5 - Math.log((1 + sin) / (1 - sin)) / (4 * Math.PI);
+      return Math.max(0, Math.min(1, y)) * 256 * Math.pow(2, zoom);
+    }
+
+    function fillTileUrl(template, z, x, y) {
+      const subs = ["a", "b", "c"];
+      const s = subs[Math.abs(x + y) % subs.length];
+      return template
+        .replace("{s}", s)
+        .replace("{z}", String(z))
+        .replace("{x}", String(x))
+        .replace("{y}", String(y));
+    }
+
+    function loadCorsImage(url, timeoutMs = 8000) {
+      return new Promise((resolve, reject) => {
+        const img = new Image();
+        img.crossOrigin = "anonymous";
+        const timer = setTimeout(() => {
+          img.src = "";
+          reject(new Error("timeout"));
+        }, timeoutMs);
+        img.onload = () => {
+          clearTimeout(timer);
+          resolve(img);
+        };
+        img.onerror = () => {
+          clearTimeout(timer);
+          reject(new Error("load error"));
+        };
+        img.src = url;
+      });
+    }
+
+    /**
+     * 下載可寫入 Canvas 的圖磚；優先使用所選底圖（Google Maps），
+     * 若因跨網域 CORS 限制無法繪製到 Canvas，自動備援至國土測繪中心 / OSM 圖磚。
+     */
+    async function fetchExportTile(providerKey, z, x, y, fallbackTracker) {
+      const n = Math.pow(2, z);
+      if (y < 0 || y >= n) return null;
+      const wx = ((x % n) + n) % n;
+      const cacheKey = `${providerKey}/${z}/${wx}/${y}`;
+
+      if (tileCache.has(cacheKey)) {
+        return tileCache.get(cacheKey);
       }
+
+      const primary = TILE_PROVIDERS[providerKey] || TILE_PROVIDERS.google_muted;
+      const candidates = [
+        { url: fillTileUrl(primary.url, z, wx, y), label: primary.attribution, isFallback: false }
+      ];
+
+      // 備援清單（確保 Google 圖磚若遭瀏覽器 CORS 攔截時仍能穩定出圖）
+      if (providerKey !== "osm") {
+        candidates.push(
+          {
+            url: `https://wmts.nlsc.gov.tw/wmts/EMAP/default/GoogleMapsCompatible/${z}/${y}/${wx}`,
+            label: "國土測繪",
+            isFallback: true
+          },
+          {
+            url: `https://tile.openstreetmap.org/${z}/${wx}/${y}.png`,
+            label: "OSM",
+            isFallback: true
+          },
+          {
+            url: `https://basemaps.cartocdn.com/rastertiles/voyager/${z}/${wx}/${y}.png`,
+            label: "CARTO",
+            isFallback: true
+          }
+        );
+      } else {
+        candidates.push({
+          url: `https://basemaps.cartocdn.com/rastertiles/voyager/${z}/${wx}/${y}.png`,
+          label: "CARTO",
+          isFallback: true
+        });
+      }
+
+      const promise = (async () => {
+        for (const cand of candidates) {
+          try {
+            const img = await loadCorsImage(cand.url);
+            if (cand.isFallback && fallbackTracker) {
+              fallbackTracker.used = true;
+              fallbackTracker.label = cand.label;
+            }
+            return img;
+          } catch (_) {
+            // 嘗試下一個備援圖磚
+          }
+        }
+        return null;
+      })();
+
+      if (tileCache.size >= MAX_TILE_CACHE) {
+        const firstKey = tileCache.keys().next().value;
+        tileCache.delete(firstKey);
+      }
+      tileCache.set(cacheKey, promise);
+      return promise;
     }
 
-    function loadJsonObject(json, label) {
-      state.sourceLabel = label;
-      state.allRoutes = parseRoutesFromJson(json);
-      els.statusText.textContent = `已載入 ${state.allRoutes.length} 條路線（來源：${label}）。列印前請先按「渲染目前所有地圖」。`;
-      renderOutput();
+    /**
+     * 挑選適合於小地圖顯示的公制比例尺刻度
+     */
+    function calcMetricScaleBar(centerLat, zoom, maxPx) {
+      const mpp = (156543.03392 * Math.cos((centerLat * Math.PI) / 180)) / Math.pow(2, zoom);
+      const maxMeters = mpp * maxPx;
+      if (!Number.isFinite(maxMeters) || maxMeters <= 0) return null;
+
+      const pow10 = Math.pow(10, Math.floor(Math.log10(maxMeters)));
+      const d = maxMeters / pow10;
+      const mult = d >= 5 ? 5 : d >= 3 ? 3 : d >= 2 ? 2 : 1;
+      const meters = mult * pow10;
+      const px = Math.max(20, Math.round(meters / mpp));
+      const label = meters >= 1000 ? `${meters / 1000} km` : `${meters} m`;
+      return { px, label };
     }
 
-    async function fetchJsonFromPath(path) {
-      const cleanPath = (path || "./data.json").trim();
-      const { url: targetUrl, usedFallback } = resolveFetchUrl(cleanPath);
+    /**
+     * 將單一路線的底圖、軌跡、端點與公制比例尺直接繪製於離屏 Canvas 並輸出壓縮 JPEG
+     */
+    async function renderRouteToCompressedJpeg(route, displayW, displayH, compPreset, fallbackTracker) {
+      const dpr = compPreset.pixelRatio;
+      const cw = Math.max(60, Math.round(displayW * dpr));
+      const ch = Math.max(40, Math.round(displayH * dpr));
 
-      els.statusText.textContent = usedFallback
-        ? `偵測到預覽環境，自動改讀線上圖資：${targetUrl}...`
-        : `正在讀取 ${cleanPath}...`;
+      // 1. 計算路線經緯度邊界
+      let minLat = 90, maxLat = -90, minLng = 180, maxLng = -180;
+      for (const seg of route.segments) {
+        for (const [lng, lat] of seg.coords) {
+          if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+          if (lat < minLat) minLat = lat;
+          if (lat > maxLat) maxLat = lat;
+          if (lng < minLng) minLng = lng;
+          if (lng > maxLng) maxLng = lng;
+        }
+      }
+      if (minLat > maxLat) {
+        minLat = maxLat = 23.7;
+        minLng = maxLng = 120.9;
+      }
+
+      // 2. 計算最佳整數 Zoom（保留四周留白）
+      const padX = Math.max(12, Math.round(displayW * 0.05));
+      const padY = Math.max(10, Math.round(displayH * 0.11));
+      let zoom = 16;
+      for (let z = 16; z >= 6; z--) {
+        const spanX = lngToWorldX(maxLng, z) - lngToWorldX(minLng, z);
+        const spanY = latToWorldY(minLat, z) - latToWorldY(maxLat, z);
+        if (spanX <= displayW - padX * 2 && spanY <= displayH - padY * 2) {
+          zoom = z;
+          break;
+        }
+        zoom = z;
+      }
+
+      const cx = (lngToWorldX(minLng, zoom) + lngToWorldX(maxLng, zoom)) / 2;
+      const cy = (latToWorldY(maxLat, zoom) + latToWorldY(minLat, zoom)) / 2;
+      const originX = cx - displayW / 2;
+      const originY = cy - displayH / 2;
+      const centerLat = (minLat + maxLat) / 2;
+
+      // 3. 建立離屏畫布並繪製圖磚
+      const canvas = document.createElement("canvas");
+      canvas.width = cw;
+      canvas.height = ch;
+      const ctx = canvas.getContext("2d");
+      ctx.scale(dpr, dpr);
+
+      ctx.fillStyle = "#e2e8f0";
+      ctx.fillRect(0, 0, displayW, displayH);
+
+      const txMin = Math.floor(originX / 256);
+      const txMax = Math.floor((originX + displayW) / 256);
+      const tyMin = Math.floor(originY / 256);
+      const tyMax = Math.floor((originY + displayH) / 256);
+
+      const tileTasks = [];
+      for (let tx = txMin; tx <= txMax; tx++) {
+        for (let ty = tyMin; ty <= tyMax; ty++) {
+          tileTasks.push(
+            fetchExportTile(state.basemap, zoom, tx, ty, fallbackTracker)
+              .then(img => ({ img, tx, ty }))
+          );
+        }
+      }
+      const loadedTiles = await Promise.all(tileTasks);
+
+      const provider = TILE_PROVIDERS[state.basemap] || TILE_PROVIDERS.google_muted;
+      ctx.save();
+      if (provider.muted) {
+        ctx.filter = "saturate(0.45) contrast(0.92) brightness(1.04)";
+      }
+      for (const { img, tx, ty } of loadedTiles) {
+        if (!img) continue;
+        const drawX = Math.round(tx * 256 - originX);
+        const drawY = Math.round(ty * 256 - originY);
+        ctx.drawImage(img, drawX, drawY, 256, 256);
+      }
+      ctx.restore();
+
+      // 4. 繪製路線軌跡（舊線 → 副/支線 → 主線）
+      const drawOrder = { "舊線": 1, "副/支線": 2, "主線": 3 };
+      const sortedSegs = [...route.segments].sort(
+        (a, b) => (drawOrder[a.lineType] || 0) - (drawOrder[b.lineType] || 0)
+      );
+
+      for (const seg of sortedSegs) {
+        if (seg.coords.length < 2) continue;
+        ctx.save();
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        if (seg.lineType === "舊線") {
+          ctx.strokeStyle = "rgba(51, 65, 85, 0.88)";
+          ctx.lineWidth = 2.2;
+          ctx.setLineDash([5, 4]);
+        } else if (seg.lineType === "副/支線") {
+          ctx.strokeStyle = "rgba(37, 99, 235, 0.94)";
+          ctx.lineWidth = 2.8;
+        } else {
+          ctx.strokeStyle = "rgba(234, 88, 12, 0.96)";
+          ctx.lineWidth = 3.2;
+        }
+
+        ctx.beginPath();
+        seg.coords.forEach(([lng, lat], idx) => {
+          const px = lngToWorldX(lng, zoom) - originX;
+          const py = latToWorldY(lat, zoom) - originY;
+          if (idx === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        });
+        ctx.stroke();
+        ctx.restore();
+
+        // 起迄端點標記
+        if (seg.lineType !== "舊線") {
+          const first = seg.coords[0];
+          const last = seg.coords[seg.coords.length - 1];
+          const drawDot = (pt, fill) => {
+            const px = lngToWorldX(pt[0], zoom) - originX;
+            const py = latToWorldY(pt[1], zoom) - originY;
+            ctx.beginPath();
+            ctx.arc(px, py, 3.1, 0, Math.PI * 2);
+            ctx.fillStyle = fill;
+            ctx.fill();
+            ctx.lineWidth = 1;
+            ctx.strokeStyle = "#ffffff";
+            ctx.stroke();
+          };
+          drawDot(first, "#16a34a");
+          drawDot(last, "#dc2626");
+        }
+      }
+
+      // 5. 繪製左下角公制比例尺
+      const scaleInfo = calcMetricScaleBar(centerLat, zoom, Math.min(82, displayW * 0.25));
+      if (scaleInfo) {
+        const sx = 6;
+        const sh = 14;
+        const sy = displayH - sh - 5;
+        ctx.fillStyle = "rgba(255, 255, 255, 0.9)";
+        ctx.fillRect(sx, sy, scaleInfo.px, sh);
+        ctx.strokeStyle = "#0f172a";
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(sx, sy);
+        ctx.lineTo(sx, sy + sh);
+        ctx.lineTo(sx + scaleInfo.px, sy + sh);
+        ctx.lineTo(sx + scaleInfo.px, sy);
+        ctx.stroke();
+
+        ctx.fillStyle = "#0f172a";
+        ctx.font = "bold 9px Inter, 'Noto Sans TC', sans-serif";
+        ctx.textBaseline = "middle";
+        ctx.fillText(scaleInfo.label, sx + 4, sy + sh / 2);
+      }
+
+      // 6. 繪製右下角底圖來源註記
+      const attrText = (fallbackTracker && fallbackTracker.used)
+        ? fallbackTracker.label
+        : provider.attribution;
+      ctx.font = "8px Inter, 'Noto Sans TC', sans-serif";
+      const tw = ctx.measureText(attrText).width;
+      ctx.fillStyle = "rgba(255, 255, 255, 0.78)";
+      ctx.fillRect(displayW - tw - 8, displayH - 13, tw + 6, 11);
+      ctx.fillStyle = "#334155";
+      ctx.textBaseline = "middle";
+      ctx.fillText(attrText, displayW - tw - 5, displayH - 7.5);
+
+      // 7. 輸出高壓縮 JPEG Bytes
+      const blob = await new Promise((resolve, reject) => {
+        try {
+          canvas.toBlob(b => (b ? resolve(b) : reject(new Error("toBlob failed"))), "image/jpeg", compPreset.quality);
+        } catch (err) {
+          reject(err);
+        }
+      });
+      const buf = await blob.arrayBuffer();
+      const data = new Uint8Array(buf);
+      return { data, byteSize: data.byteLength, width: displayW, height: displayH };
+    }
+
+    /**
+     * 一鍵將目前篩選路線匯出為 Word (.docx) 檔案（含壓縮地圖圖檔、比例尺與長度）
+     */
+    async function exportRoutesToDocx() {
+      if (state.isExporting) return;
+      if (typeof window.docx === "undefined") {
+        showToast("docx 函式庫尚未載入，請確認網路連線後重新整理。", 4000);
+        return;
+      }
+      if (state.filteredRoutes.length === 0) {
+        showToast("目前沒有可匯出的路線資料。");
+        return;
+      }
+
+      state.isExporting = true;
+      els.exportDocxBtn.disabled = true;
+      els.exportDocxBtn.textContent = "繪製並壓縮地圖中...";
+      els.docxProgressWrap.classList.remove("hidden");
+      els.docxProgressBar.style.width = "0%";
+
+      const {
+        Document, Packer, Paragraph, TextRun, Table, TableRow, TableCell,
+        WidthType, AlignmentType, VerticalAlign, ImageRun, BorderStyle, ShadingType
+      } = window.docx;
+
+      const routes = state.filteredRoutes;
+      const isTwoCol = state.layoutMode === "two-col";
+      const compPreset = WORD_COMPRESS_PRESETS[els.compressSelect.value] || WORD_COMPRESS_PRESETS.balanced;
+      const mapH = state.mapHeight;
+      // Word 內嵌圖顯示寬度（px @96dpi）：單欄約 12.1cm (458px)，雙欄約 9.0cm (340px)
+      const mapW = isTwoCol ? 340 : 458;
+
+      const fallbackTracker = { used: false, label: "" };
+      const renderedImages = new Array(routes.length);
+      let totalBytes = 0;
+      let failedCount = 0;
+
+      const BATCH_SIZE = 4;
+      for (let i = 0; i < routes.length; i += BATCH_SIZE) {
+        const batch = routes.slice(i, i + BATCH_SIZE);
+        await Promise.all(batch.map(async (route, offset) => {
+          const idx = i + offset;
+          try {
+            const imgObj = await renderRouteToCompressedJpeg(route, mapW, mapH, compPreset, fallbackTracker);
+            totalBytes += imgObj.byteSize;
+            renderedImages[idx] = { ok: true, imgObj };
+          } catch (err) {
+            failedCount++;
+            renderedImages[idx] = { ok: false, error: err.message };
+          }
+        }));
+
+        const done = Math.min(i + BATCH_SIZE, routes.length);
+        const pct = Math.round((done / routes.length) * 90);
+        const mb = (totalBytes / (1024 * 1024)).toFixed(2);
+        els.docxProgressBar.style.width = `${pct}%`;
+        els.docxProgressDetail.textContent =
+          `已繪製並壓縮 ${done} / ${routes.length} 條路線地圖（累計圖檔 ${mb} MB${fallbackTracker.used ? `｜已自動啟用 ${fallbackTracker.label} CORS 備援圖磚` : ""}）...`;
+      }
+
+      els.docxProgressBar.style.width = "94%";
+      els.docxProgressDetail.textContent = "正在組裝 Word (.docx) 表格...";
+
+      // A4 寬 11906 dxa，左右邊界各 567 dxa (~1cm)，可用總寬 10772 dxa
+      const MARGIN_V = 510;
+      const MARGIN_H = 567;
+      const TOTAL_DXA = 11906 - MARGIN_H * 2; // 10772 dxa
+
+      const cellBorders = {
+        top: { style: BorderStyle.SINGLE, size: 4, color: "334155" },
+        bottom: { style: BorderStyle.SINGLE, size: 4, color: "334155" },
+        left: { style: BorderStyle.SINGLE, size: 4, color: "334155" },
+        right: { style: BorderStyle.SINGLE, size: 4, color: "334155" }
+      };
+      const cellMargins = { top: 45, bottom: 45, left: 65, right: 65 };
+      const fontSpec = { name: "Calibri", eastAsia: "標楷體" };
+
+      const tableRows = [];
+
+      if (!isTwoCol) {
+        // 單欄連續表（編號 | 線名／長度 | 數化結果）
+        const colW = [1100, 2550, TOTAL_DXA - 1100 - 2550]; // 1100 + 2550 + 7122
+
+        const headerTitles = ["編號", "線名／長度", "數化結果（底圖・比例尺）"];
+        tableRows.push(new TableRow({
+          tableHeader: true,
+          cantSplit: true,
+          children: headerTitles.map((title, idx) => new TableCell({
+            width: { size: colW[idx], type: WidthType.DXA },
+            verticalAlign: VerticalAlign.CENTER,
+            borders: cellBorders,
+            margins: cellMargins,
+            shading: { type: ShadingType.CLEAR, color: "auto", fill: "E2E8F0" },
+            children: [
+              new Paragraph({
+                alignment: idx === 2 ? AlignmentType.CENTER : AlignmentType.LEFT,
+                spacing: { before: 15, after: 15 },
+                children: [new TextRun({ text: title, font: fontSpec, size: 20, bold: true, color: "0F172A" })]
+              })
+            ]
+          }))
+        }));
+
+        routes.forEach((r, idx) => {
+          const prep = renderedImages[idx];
+          const typeLabel = r.types.map(t => t === "主線" ? "主" : t === "副/支線" ? "副" : "舊").join("/");
+          const lenDetail = (r.mainKm > 0 && r.oldKm > 0)
+            ? `${r.totalKm.toFixed(2)} km（主副${r.mainKm.toFixed(1)}+舊${r.oldKm.toFixed(1)}）`
+            : `${r.totalKm.toFixed(2)} km`;
+
+          const infoParagraphs = [
+            new Paragraph({
+              spacing: { before: 0, after: 30, line: 220 },
+              children: [new TextRun({ text: r.name, font: fontSpec, size: 19, bold: true, color: "0F172A" })]
+            }),
+            new Paragraph({
+              spacing: { before: 0, after: r.period ? 20 : 0, line: 210 },
+              children: [new TextRun({ text: `長：${lenDetail}`, font: fontSpec, size: 17, color: "334155" })]
+            })
+          ];
+          if (r.period) {
+            infoParagraphs.push(new Paragraph({
+              spacing: { before: 0, after: 0, line: 200 },
+              children: [new TextRun({ text: r.period, font: fontSpec, size: 16, color: "64748B" })]
+            }));
+          }
+
+          const mapCellChildren = (prep && prep.ok)
+            ? [new Paragraph({
+                alignment: AlignmentType.CENTER,
+                spacing: { before: 0, after: 0 },
+                children: [new ImageRun({
+                  data: prep.imgObj.data,
+                  transformation: { width: prep.imgObj.width, height: prep.imgObj.height }
+                })]
+              })]
+            : [new Paragraph({
+                alignment: AlignmentType.CENTER,
+                children: [new TextRun({ text: "［地圖繪製失敗］", font: fontSpec, size: 16, color: "DC2626" })]
+              })];
+
+          tableRows.push(new TableRow({
+            cantSplit: true,
+            children: [
+              new TableCell({
+                width: { size: colW[0], type: WidthType.DXA },
+                verticalAlign: VerticalAlign.CENTER,
+                borders: cellBorders,
+                margins: cellMargins,
+                children: [
+                  new Paragraph({
+                    spacing: { before: 0, after: 20 },
+                    children: [new TextRun({ text: r.id, font: fontSpec, size: 19, bold: true, color: "0F172A" })]
+                  }),
+                  new Paragraph({
+                    spacing: { before: 0, after: 0 },
+                    children: [new TextRun({ text: `[${typeLabel}]`, font: fontSpec, size: 15, color: "475569" })]
+                  })
+                ]
+              }),
+              new TableCell({
+                width: { size: colW[1], type: WidthType.DXA },
+                verticalAlign: VerticalAlign.CENTER,
+                borders: cellBorders,
+                margins: cellMargins,
+                children: infoParagraphs
+              }),
+              new TableCell({
+                width: { size: colW[2], type: WidthType.DXA },
+                verticalAlign: VerticalAlign.CENTER,
+                borders: cellBorders,
+                margins: { top: 35, bottom: 35, left: 40, right: 40 },
+                children: mapCellChildren
+              })
+            ]
+          }));
+        });
+      } else {
+        // 雙欄並排模式（一頁約 10–12 條）
+        const halfW = Math.floor(TOTAL_DXA / 2);
+        for (let i = 0; i < routes.length; i += 2) {
+          const rowCells = [];
+          for (let c = 0; c < 2; c++) {
+            const idx = i + c;
+            const r = routes[idx];
+            if (!r) {
+              rowCells.push(new TableCell({
+                width: { size: halfW, type: WidthType.DXA },
+                borders: cellBorders,
+                margins: cellMargins,
+                children: [new Paragraph({ text: "" })]
+              }));
+              continue;
+            }
+            const prep = renderedImages[idx];
+            const cellChildren = [
+              new Paragraph({
+                spacing: { before: 0, after: 35, line: 210 },
+                children: [
+                  new TextRun({ text: `${r.id} ${r.name}`, font: fontSpec, size: 18, bold: true, color: "0F172A" }),
+                  new TextRun({ text: `  (${r.totalKm.toFixed(2)} km)`, font: fontSpec, size: 16, color: "475569" })
+                ]
+              })
+            ];
+
+            if (prep && prep.ok) {
+              cellChildren.push(new Paragraph({
+                alignment: AlignmentType.CENTER,
+                spacing: { before: 0, after: 0 },
+                children: [new ImageRun({
+                  data: prep.imgObj.data,
+                  transformation: { width: prep.imgObj.width, height: prep.imgObj.height }
+                })]
+              }));
+            } else {
+              cellChildren.push(new Paragraph({
+                alignment: AlignmentType.CENTER,
+                children: [new TextRun({ text: "［地圖繪製失敗］", font: fontSpec, size: 16, color: "DC2626" })]
+              }));
+            }
+
+            rowCells.push(new TableCell({
+              width: { size: halfW, type: WidthType.DXA },
+              verticalAlign: VerticalAlign.TOP,
+              borders: cellBorders,
+              margins: { top: 40, bottom: 40, left: 45, right: 45 },
+              children: cellChildren
+            }));
+          }
+          tableRows.push(new TableRow({ cantSplit: true, children: rowCells }));
+        }
+      }
+
+      const regionTag = els.regionFilter.value;
+      const totalKm = routes.reduce((s, r) => s + r.totalKm, 0);
+
+      const doc = new Document({
+        sections: [{
+          properties: {
+            page: {
+              size: { width: 11906, height: 16838 },
+              margin: { top: MARGIN_V, bottom: MARGIN_V, left: MARGIN_H, right: MARGIN_H }
+            }
+          },
+          children: [
+            new Paragraph({
+              spacing: { before: 0, after: 80 },
+              children: [
+                new TextRun({
+                  text: `古今鐵道營業線 — 路線數化結果一覽（分區：${regionTag}｜共 ${routes.length} 條｜總長：${totalKm.toFixed(2)} km）`,
+                  font: fontSpec,
+                  size: 21,
+                  bold: true,
+                  color: "0F172A"
+                })
+              ]
+            }),
+            new Table({
+              width: { size: TOTAL_DXA, type: WidthType.DXA },
+              rows: tableRows
+            })
+          ]
+        }]
+      });
 
       try {
-        const res = await fetch(targetUrl, { cache: "no-store" });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const json = await res.json();
-        loadJsonObject(json, usedFallback ? "線上 data.json" : cleanPath);
-        showToast(`成功讀取 ${state.allRoutes.length} 條路線`);
+        const blob = await Packer.toBlob(doc);
+        const finalMb = (blob.size / (1024 * 1024)).toFixed(2);
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `路線數化結果總表_${regionTag}_${isTwoCol ? "雙欄" : "單欄"}_${compPreset.label}.docx`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 4000);
+
+        els.docxProgressBar.style.width = "100%";
+        els.docxProgressDetail.textContent =
+          `匯出完成！共 ${routes.length} 條路線，Word 檔案僅 ${finalMb} MB（失敗 ${failedCount} 條${fallbackTracker.used ? `｜底圖使用 ${fallbackTracker.label} CORS 備援` : ""}）。`;
+        showToast(`已下載 ${finalMb} MB 的壓縮 Word 檔！`, 4000);
       } catch (err) {
         console.error(err);
-        els.statusText.textContent = `無法自動讀取 ${targetUrl}（${err.message}），請點擊「選擇本機 JSON」手動載入。`;
-        els.emptyState.classList.remove("hidden");
-        showToast("自動讀取失敗，請改用本機 JSON 載入", 3500);
+        showToast(`Word 打包失敗：${err.message}`, 4500);
+      } finally {
+        state.isExporting = false;
+        els.exportDocxBtn.disabled = false;
+        els.exportDocxBtn.textContent = "⬇ 匯出壓縮 Word (.docx)";
       }
     }
 
     // =========================================================================
-    // 7. 事件監聽
-    // =========================================================================
-    els.reloadBtn.addEventListener("click", () => fetchJsonFromPath(els.jsonPathInput.value));
-    els.regionFilter.addEventListener("change", renderOutput);
-    els.searchInput.addEventListener("input", renderOutput);
-    els.layoutSelect.addEventListener("change", (e) => {
-      state.layoutMode = e.target.value;
-      renderOutput();
-    });
-    els.heightSelect.addEventListener("change", (e) => {
-      state.mapHeight = parseInt(e.target.value, 10) || 112;
-      renderOutput();
-    });
-    els.basemapSelect.addEventListener("change", (e) => {
-      state.basemap = e.target.value;
-      updateBasemapForAll();
-    });
+    // 6. 載入 JSON（自動區分 GitHub Pages 與 blob 預覽環境）
+// ... existing code ... -->
     els.renderAllBtn.addEventListener("click", renderAllFilteredMaps);
+    els.exportDocxBtn.addEventListener("click", exportRoutesToDocx);
     els.printBtn.addEventListener("click", () => window.print());
-
-    els.fileInput.addEventListener("change", (e) => {
-      const file = e.target.files && e.target.files[0];
-      if (!file) return;
-      const reader = new FileReader();
-      reader.onload = () => {
-        try {
-          const json = JSON.parse(reader.result);
-          loadJsonObject(json, file.name);
-          showToast(`已載入本機檔案：${file.name}`);
-        } catch (err) {
-          showToast(`JSON 解析失敗：${err.message}`, 4000);
-        }
-      };
-      reader.readAsText(file, "utf-8");
-    });
-
-    window.addEventListener("DOMContentLoaded", () => {
-      fetchJsonFromPath(els.jsonPathInput.value);
-    });
-  </script>
-</body>
-</html>
+// ... existing code ... -->
