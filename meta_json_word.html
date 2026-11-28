@@ -1,0 +1,829 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>古今鐵道營業線 — 歷史影像 meta.json 轉 Word (.docx) 工具</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- docx.js：用於在瀏覽器端直接產生標準 .docx Word 檔案 -->
+  <script src="https://cdn.jsdelivr.net/npm/docx@8.5.0/build/index.umd.js"></script>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+TC:wght@400;500;700&display=swap');
+
+    body {
+      font-family: 'Inter', 'Noto Sans TC', sans-serif;
+      background-color: #f1f5f9;
+      color: #0f172a;
+    }
+
+    /* 預覽表格樣式（模擬 Word 表格外觀） */
+    .preview-table {
+      width: 100%;
+      border-collapse: collapse;
+      background: #ffffff;
+    }
+    .preview-table th,
+    .preview-table td {
+      border: 1px solid #475569;
+      padding: 8px 10px;
+      vertical-align: middle;
+    }
+    .preview-table thead th {
+      background-color: #e2e8f0;
+      font-weight: 700;
+      font-size: 13px;
+      color: #0f172a;
+      text-align: center;
+    }
+    .preview-table tbody tr {
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }
+
+    @page {
+      size: A4 portrait;
+      margin: 12mm;
+    }
+    @media print {
+      body { background: #ffffff !important; }
+      .no-print { display: none !important; }
+      .print-shell {
+        max-width: 100% !important;
+        padding: 0 !important;
+        margin: 0 !important;
+        box-shadow: none !important;
+        border: none !important;
+      }
+      .preview-table thead { display: table-header-group; }
+    }
+  </style>
+</head>
+<body class="min-h-screen pb-12">
+
+  <!-- 頂部控制列 -->
+  <header class="no-print sticky top-0 z-50 bg-slate-900 text-white shadow-md">
+    <div class="max-w-6xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <h1 class="text-sm sm:text-base font-bold tracking-wide">歷史影像 meta.json → Word (.docx) 表格轉換器</h1>
+        <p class="text-[11px] text-slate-300">自動嵌入實體圖片（相容 .webp / .gif / .png）、簡介與出處，不跨頁斷行</p>
+      </div>
+      <div class="flex flex-wrap items-center gap-2">
+        <label class="cursor-pointer bg-slate-700 hover:bg-slate-600 text-xs px-3 py-2 rounded-lg transition">
+          載入本機 meta.json
+          <input id="metaFileInput" type="file" accept=".json" class="hidden" />
+        </label>
+        <label class="cursor-pointer bg-slate-700 hover:bg-slate-600 text-xs px-3 py-2 rounded-lg transition" title="若本機開啟可選取整個 photos 資料夾，免上網抓圖">
+          選擇本機 photos 資料夾
+          <input id="folderInput" type="file" webkitdirectory directory multiple class="hidden" />
+        </label>
+        <button id="exportDocxBtn" class="bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-xs font-bold px-4 py-2 rounded-lg shadow transition">
+          ⬇ 一鍵匯出 Word (.docx)
+        </button>
+        <button id="printBtn" class="bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold px-3 py-2 rounded-lg transition">
+          列印 / PDF
+        </button>
+      </div>
+    </div>
+
+    <!-- 篩選與 Word 排版參數列 -->
+    <div class="bg-slate-800 border-t border-slate-700">
+      <div class="max-w-6xl mx-auto px-4 py-2 flex flex-wrap items-center gap-2.5 text-xs">
+        <select id="regionFilter" class="bg-slate-900 border border-slate-600 rounded-md px-2.5 py-1.5 text-slate-100">
+          <option value="ALL">全臺所有分區</option>
+          <option value="A">A 區（臺北）</option>
+          <option value="B">B 區（桃竹）</option>
+          <option value="C">C 區（苗中）</option>
+          <option value="D">D 區（中彰投雲）</option>
+          <option value="E">E 區（嘉南）</option>
+          <option value="F">F 區（高屏）</option>
+          <option value="G">G 區（宜蘭）</option>
+          <option value="H">H 區（花東）</option>
+          <option value="I">I 區（軍用速成）</option>
+        </select>
+
+        <input id="searchInput" type="text" placeholder="搜尋編號、簡介或出處..."
+          class="bg-slate-900 border border-slate-600 rounded-md px-2.5 py-1.5 w-44 text-slate-100 placeholder-slate-400 focus:outline-none focus:border-sky-400" />
+
+        <div class="flex items-center gap-1">
+          <span class="text-slate-400">Word 字體：</span>
+          <select id="fontSelect" class="bg-slate-900 border border-slate-600 rounded-md px-2 py-1.5 text-slate-100">
+            <option value="標楷體" selected>標楷體（報告書常用）</option>
+            <option value="微軟正黑體">微軟正黑體</option>
+            <option value="新細明體">新細明體</option>
+          </select>
+        </div>
+
+        <div class="flex items-center gap-1">
+          <span class="text-slate-400">圖片寬度：</span>
+          <select id="imgWidthSelect" class="bg-slate-900 border border-slate-600 rounded-md px-2 py-1.5 text-slate-100">
+            <option value="4.5">小（4.5 cm）</option>
+            <option value="5.5" selected>適中（5.5 cm）</option>
+            <option value="6.8">大（6.8 cm）</option>
+          </select>
+        </div>
+
+        <label class="inline-flex items-center gap-1.5 cursor-pointer select-none text-slate-200">
+          <input id="showRouteCol" type="checkbox" checked class="rounded border-slate-500" />
+          含編號/線名欄
+        </label>
+
+        <label class="inline-flex items-center gap-1.5 cursor-pointer select-none text-slate-200">
+          <input id="includeLink" type="checkbox" class="rounded border-slate-500" />
+          出處附上連結網址
+        </label>
+      </div>
+    </div>
+  </header>
+
+  <!-- 狀態與匯出進度條 -->
+  <div class="no-print max-w-6xl mx-auto px-4 pt-3">
+    <div class="bg-white border border-slate-200 rounded-xl px-4 py-2.5 shadow-sm">
+      <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+        <span id="statusText" class="text-slate-700 font-medium">正在讀取 photos/meta.json 與路線名稱...</span>
+        <span id="countText" class="text-sky-700 font-semibold"></span>
+      </div>
+      <div id="progressWrap" class="hidden mt-2">
+        <div class="w-full bg-slate-200 rounded-full h-2 overflow-hidden">
+          <div id="progressBar" class="bg-blue-600 h-2 transition-all duration-150" style="width: 0%;"></div>
+        </div>
+        <div id="progressDetail" class="text-[11px] text-slate-500 mt-1"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 表格預覽區 -->
+  <main class="print-shell max-w-6xl mx-auto px-4 pt-4">
+    <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-4 sm:p-6 print-shell">
+      <div class="flex flex-wrap items-baseline justify-between gap-2 pb-2 mb-3 border-b border-slate-300">
+        <h2 class="text-base font-bold text-slate-900">古今鐵道營業線 — 歷史影像典藏一覽表</h2>
+        <span id="summaryMeta" class="text-xs text-slate-600">載入中...</span>
+      </div>
+
+      <div class="overflow-x-auto">
+        <div id="tableContainer"></div>
+      </div>
+
+      <div id="emptyState" class="hidden py-12 text-center text-slate-500 text-sm">
+        目前無符合條件之影像資料。
+      </div>
+    </div>
+  </main>
+
+  <!-- Toast 提示 -->
+  <div id="toast" class="no-print fixed bottom-5 right-5 z-50 bg-slate-900 text-white text-xs px-4 py-2.5 rounded-lg shadow-lg opacity-0 pointer-events-none transition-opacity duration-200"></div>
+
+  <script>
+    // =========================================================================
+    // 1. 全域狀態與預設網址
+    // =========================================================================
+    const REMOTE_BASE = "https://geonametw.github.io/Taiwan_railway_HGIS/";
+
+    const state = {
+      metaRaw: {},
+      routeNames: {},         // route_id -> 中文線名（自動由 data.json 帶入）
+      allItems: [],           // 攤平後的影像陣列
+      filteredItems: [],
+      localImageMap: new Map(), // filename(小寫) -> File (若使用者手動選擇本機資料夾)
+      photoBaseUrl: "./photos/",
+      isExporting: false
+    };
+
+    const els = {
+      metaFileInput: document.getElementById("metaFileInput"),
+      folderInput: document.getElementById("folderInput"),
+      exportDocxBtn: document.getElementById("exportDocxBtn"),
+      printBtn: document.getElementById("printBtn"),
+      regionFilter: document.getElementById("regionFilter"),
+      searchInput: document.getElementById("searchInput"),
+      fontSelect: document.getElementById("fontSelect"),
+      imgWidthSelect: document.getElementById("imgWidthSelect"),
+      showRouteCol: document.getElementById("showRouteCol"),
+      includeLink: document.getElementById("includeLink"),
+      statusText: document.getElementById("statusText"),
+      countText: document.getElementById("countText"),
+      progressWrap: document.getElementById("progressWrap"),
+      progressBar: document.getElementById("progressBar"),
+      progressDetail: document.getElementById("progressDetail"),
+      summaryMeta: document.getElementById("summaryMeta"),
+      tableContainer: document.getElementById("tableContainer"),
+      emptyState: document.getElementById("emptyState"),
+      toast: document.getElementById("toast")
+    };
+
+    let toastTimer = null;
+    function showToast(msg, ms = 2800) {
+      els.toast.textContent = msg;
+      els.toast.classList.remove("opacity-0", "pointer-events-none");
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => {
+        els.toast.classList.add("opacity-0", "pointer-events-none");
+      }, ms);
+    }
+
+    function escapeHtml(str) {
+      return String(str ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function isNonHttpOrigin() {
+      return window.location.protocol !== "http:" && window.location.protocol !== "https:";
+    }
+
+    /**
+     * 自然排序路線編號（A1, A1-2, A6, A8, A12 ... I9）
+     */
+    function compareRouteId(a, b) {
+      const parse = (id) => {
+        const m = String(id).match(/^([A-I])(\d+)(?:-(.+))?$/i);
+        if (!m) return { zone: "Z", num: 999999, sub: String(id) };
+        return { zone: m[1].toUpperCase(), num: parseInt(m[2], 10), sub: m[3] || "" };
+      };
+      const pa = parse(a);
+      const pb = parse(b);
+      if (pa.zone !== pb.zone) return pa.zone.localeCompare(pb.zone);
+      if (pa.num !== pb.num) return pa.num - pb.num;
+      if (pa.sub === pb.sub) return 0;
+      if (!pa.sub) return -1;
+      if (!pb.sub) return 1;
+      const na = parseInt(pa.sub, 10);
+      const nb = parseInt(pb.sub, 10);
+      if (!isNaN(na) && !isNaN(nb) && na !== nb) return na - nb;
+      return pa.sub.localeCompare(pb.sub, "zh-Hant");
+    }
+
+    function getRegionCode(routeId) {
+      const m = String(routeId || "").match(/^([A-I])\d/i);
+      return m ? m[1].toUpperCase() : "OTHER";
+    }
+
+    /**
+     * 取得該張圖片的顯示來源（優先本機資料夾 File，否則讀取線上／同目錄 photos/）
+     */
+    function resolveImageSrc(filename) {
+      const exact = state.localImageMap.get(filename);
+      if (exact) return URL.createObjectURL(exact);
+      const lower = state.localImageMap.get(filename.toLowerCase());
+      if (lower) return URL.createObjectURL(lower);
+      return state.photoBaseUrl + encodeURIComponent(filename);
+    }
+
+    // =========================================================================
+    // 2. 解析 meta.json 並建立項目清單
+    // =========================================================================
+    function buildItemsList() {
+      const keys = Object.keys(state.metaRaw || {}).sort(compareRouteId);
+      const list = [];
+      let seq = 1;
+
+      for (const routeId of keys) {
+        const arr = state.metaRaw[routeId];
+        if (!Array.isArray(arr)) continue;
+        const routeName = state.routeNames[routeId] || "";
+
+        for (const item of arr) {
+          if (!item || !item.file) continue;
+          const caption = (item.caption || "").trim();
+          const note = (item.note || "").trim();
+          const source = (item.source || "").trim();
+          const link = (item.link || "").trim();
+
+          // 組合「簡介」欄位文字（合併 caption 與 note）
+          let introText = caption;
+          if (note) {
+            introText = introText ? `${introText}\n（註：${note}）` : `註：${note}`;
+          }
+
+          list.push({
+            seq: seq++,
+            routeId,
+            region: getRegionCode(routeId),
+            routeName,
+            file: item.file,
+            caption,
+            note,
+            introText,
+            source,
+            link
+          });
+        }
+      }
+
+      state.allItems = list;
+      renderPreviewTable();
+    }
+
+    // =========================================================================
+    // 3. 繪製網頁預覽表格
+    // =========================================================================
+    function renderPreviewTable() {
+      const region = els.regionFilter.value;
+      const kw = els.searchInput.value.trim().toLowerCase();
+      const showRoute = els.showRouteCol.checked;
+      const showLink = els.includeLink.checked;
+
+      state.filteredItems = state.allItems.filter(it => {
+        if (region !== "ALL" && it.region !== region) return false;
+        if (kw) {
+          const hay = `${it.routeId} ${it.routeName} ${it.file} ${it.introText} ${it.source}`.toLowerCase();
+          if (!hay.includes(kw)) return false;
+        }
+        return true;
+      });
+
+      const routeCount = new Set(state.filteredItems.map(i => i.routeId)).size;
+      els.countText.textContent = `符合條件：${state.filteredItems.length} 張影像（涵蓋 ${routeCount} 條路線）`;
+      els.summaryMeta.textContent = `分區：${region}｜共 ${state.filteredItems.length} 張歷史影像`;
+
+      if (state.filteredItems.length === 0) {
+        els.tableContainer.innerHTML = "";
+        els.emptyState.classList.remove("hidden");
+        return;
+      }
+
+      els.emptyState.classList.add("hidden");
+
+      const rowsHtml = state.filteredItems.map((it) => {
+        const imgSrc = resolveImageSrc(it.file);
+        const introHtml = it.introText
+          ? escapeHtml(it.introText).replace(/\n/g, "<br>")
+          : `<span class="text-slate-400">—</span>`;
+
+        const sourceHtml = `
+          <div>${escapeHtml(it.source || "—")}</div>
+          ${(showLink && it.link)
+            ? `<div class="mt-1 text-[11px] text-blue-700 break-all"><a href="${escapeHtml(it.link)}" target="_blank" rel="noopener" class="underline">${escapeHtml(it.link)}</a></div>`
+            : ""}
+        `;
+
+        return `
+          <tr>
+            ${showRoute ? `
+              <td class="text-center">
+                <div class="font-bold text-xs text-slate-900">${escapeHtml(it.routeId)}</div>
+                ${it.routeName ? `<div class="text-[11px] text-slate-600 mt-0.5">${escapeHtml(it.routeName)}</div>` : ""}
+              </td>
+            ` : ""}
+            <td class="text-center p-2">
+              <img
+                src="${imgSrc}"
+                alt="${escapeHtml(it.caption || it.file)}"
+                loading="lazy"
+                crossorigin="anonymous"
+                class="mx-auto max-h-36 max-w-full object-contain border border-slate-200 bg-slate-50"
+                onerror="this.outerHTML='<div class=\\'text-[11px] text-rose-600 bg-rose-50 border border-rose-200 rounded p-2\\'>找不到圖檔：${escapeHtml(it.file)}</div>'"
+              />
+              <div class="text-[10px] text-slate-400 mt-1">${escapeHtml(it.file)}</div>
+            </td>
+            <td class="text-xs leading-relaxed text-slate-800">${introHtml}</td>
+            <td class="text-xs leading-relaxed text-slate-800">${sourceHtml}</td>
+          </tr>
+        `;
+      }).join("");
+
+      els.tableContainer.innerHTML = `
+        <table class="preview-table">
+          <thead>
+            <tr>
+              ${showRoute ? `<th style="width: 11%;">編號／線名</th>` : ""}
+              <th style="width: ${showRoute ? "33%" : "36%"};">歷史影像</th>
+              <th style="width: ${showRoute ? "24%" : "28%"};">簡介</th>
+              <th style="width: ${showRoute ? "32%" : "36%"};">出處</th>
+            </tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      `;
+    }
+
+    // =========================================================================
+    // 4. 圖片轉 JPEG Buffer（自動將 .webp / .gif / .png 轉為 Word 100% 相容格式）
+    // =========================================================================
+    function loadImageElement(src) {
+      return new Promise((resolve, reject) => {
+        const img = new Image();
+        img.crossOrigin = "anonymous";
+        img.onload = () => resolve(img);
+        img.onerror = () => reject(new Error("圖片載入失敗"));
+        img.src = src;
+      });
+    }
+
+    /**
+     * 將任意圖片轉成 JPEG Uint8Array，並回傳等比例縮放後之 Word 顯示像素尺寸
+     * @param {string} filename 檔名
+     * @param {number} targetWidthCm Word 表格內目標寬度（公分）
+     */
+    async function prepareImageForDocx(filename, targetWidthCm) {
+      let blobUrlToRevoke = null;
+      let src;
+
+      const localFile = state.localImageMap.get(filename) || state.localImageMap.get(filename.toLowerCase());
+      if (localFile) {
+        blobUrlToRevoke = URL.createObjectURL(localFile);
+        src = blobUrlToRevoke;
+      } else {
+        // 先透過 fetch 抓 Blob 再轉 ObjectURL，可避免部分瀏覽器 canvas 跨域限制
+        const imgUrl = state.photoBaseUrl + encodeURIComponent(filename);
+        const res = await fetch(imgUrl, { mode: "cors" });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const blob = await res.blob();
+        blobUrlToRevoke = URL.createObjectURL(blob);
+        src = blobUrlToRevoke;
+      }
+
+      try {
+        const img = await loadImageElement(src);
+        const natW = img.naturalWidth || 600;
+        const natH = img.naturalHeight || 400;
+
+        // 限制輸出解析度上限（最長邊 720px），兼顧列印清晰度與 Word 檔案體積
+        const MAX_SIDE = 720;
+        const scale = Math.min(1, MAX_SIDE / Math.max(natW, natH));
+        const canvasW = Math.max(1, Math.round(natW * scale));
+        const canvasH = Math.max(1, Math.round(natH * scale));
+
+        const canvas = document.createElement("canvas");
+        canvas.width = canvasW;
+        canvas.height = canvasH;
+        const ctx = canvas.getContext("2d");
+        // 填白底，避免透明 PNG 轉 JPEG 變黑底
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, canvasW, canvasH);
+        ctx.drawImage(img, 0, 0, canvasW, canvasH);
+
+        const jpegBlob = await new Promise(resolve => canvas.toBlob(resolve, "image/jpeg", 0.86));
+        const arrayBuf = await jpegBlob.arrayBuffer();
+
+        // Word 顯示尺寸換算（1 cm ≈ 37.795 px @ 96 DPI）
+        // 限制最大高度 5.8 cm，避免直式老照片過高導致單列太佔空間
+        const PX_PER_CM = 37.795;
+        let dispW = targetWidthCm * PX_PER_CM;
+        let dispH = dispW * (natH / natW);
+        const maxDispH = 5.8 * PX_PER_CM;
+        if (dispH > maxDispH) {
+          dispH = maxDispH;
+          dispW = dispH * (natW / natH);
+        }
+
+        return {
+          data: new Uint8Array(arrayBuf),
+          width: Math.round(dispW),
+          height: Math.round(dispH)
+        };
+      } finally {
+        if (blobUrlToRevoke) URL.revokeObjectURL(blobUrlToRevoke);
+      }
+    }
+
+    // =========================================================================
+    // 5. 一鍵產生並下載標準 Word (.docx) 檔案
+    // =========================================================================
+    async function exportToDocx() {
+      if (state.isExporting) return;
+      if (typeof window.docx === "undefined") {
+        showToast("docx 函式庫尚未載入完成，請確認網路連線後重新整理。", 4000);
+        return;
+      }
+      if (state.filteredItems.length === 0) {
+        showToast("沒有可匯出的影像資料。");
+        return;
+      }
+
+      state.isExporting = true;
+      els.exportDocxBtn.disabled = true;
+      els.exportDocxBtn.textContent = "正在轉換圖片並產生 Word...";
+      els.progressWrap.classList.remove("hidden");
+      els.progressBar.style.width = "0%";
+
+      const {
+        Document, Packer, Paragraph, TextRun, Table, TableRow, TableCell,
+        WidthType, AlignmentType, VerticalAlign, ImageRun, BorderStyle, ShadingType
+      } = window.docx;
+
+      const fontName = els.fontSelect.value || "標楷體";
+      const targetWidthCm = parseFloat(els.imgWidthSelect.value) || 5.5;
+      const showRoute = els.showRouteCol.checked;
+      const showLink = els.includeLink.checked;
+      const items = state.filteredItems;
+
+      // A4 頁面寬度 21cm，左右邊界各 1.5cm => 可用寬度 18cm（約 10205 dxa）
+      const TOTAL_DXA = 10205;
+      const colWidths = showRoute
+        ? [1350, 3555, 2300, 3000]  // 編號線名 / 圖片 / 簡介 / 出處
+        : [3805, 2800, 3600];       // 圖片 / 簡介 / 出處
+
+      const cellBorders = {
+        top: { style: BorderStyle.SINGLE, size: 6, color: "334155" },
+        bottom: { style: BorderStyle.SINGLE, size: 6, color: "334155" },
+        left: { style: BorderStyle.SINGLE, size: 6, color: "334155" },
+        right: { style: BorderStyle.SINGLE, size: 6, color: "334155" }
+      };
+
+      const cellMargins = { top: 80, bottom: 80, left: 110, right: 110 };
+
+      // 輔助函式：建立文字段落
+      const makePara = (text, opts = {}) => new Paragraph({
+        alignment: opts.align || AlignmentType.LEFT,
+        spacing: { before: opts.before ?? 20, after: opts.after ?? 20, line: 260 },
+        children: [
+          new TextRun({
+            text: String(text || ""),
+            font: { name: fontName, eastAsia: fontName },
+            size: opts.size || 20, // 20 half-pt = 10pt
+            bold: Boolean(opts.bold),
+            color: opts.color || "1E293B"
+          })
+        ]
+      });
+
+      // 表頭列（設定 tableHeader: true，Word 換頁時自動重複表頭）
+      const headers = showRoute
+        ? ["編號／線名", "歷史影像", "簡介", "出處"]
+        : ["歷史影像", "簡介", "出處"];
+
+      const headerRow = new TableRow({
+        tableHeader: true,
+        cantSplit: true,
+        children: headers.map((label, idx) => new TableCell({
+          width: { size: colWidths[idx], type: WidthType.DXA },
+          verticalAlign: VerticalAlign.CENTER,
+          borders: cellBorders,
+          margins: cellMargins,
+          shading: { fill: "E2E8F0", type: ShadingType.CLEAR, color: "auto" },
+          children: [makePara(label, { bold: true, align: AlignmentType.CENTER, size: 21 })]
+        }))
+      });
+
+      const bodyRows = [];
+      let failedCount = 0;
+
+      // 逐批處理圖片轉檔（每批 4 張，避免瀏覽器卡頓）
+      const BATCH_SIZE = 4;
+      const preparedList = new Array(items.length);
+
+      for (let i = 0; i < items.length; i += BATCH_SIZE) {
+        const batch = items.slice(i, i + BATCH_SIZE);
+        await Promise.all(batch.map(async (item, offset) => {
+          const idx = i + offset;
+          try {
+            const imgObj = await prepareImageForDocx(item.file, targetWidthCm);
+            preparedList[idx] = { ok: true, imgObj };
+          } catch (err) {
+            failedCount++;
+            preparedList[idx] = { ok: false, error: err.message };
+          }
+        }));
+
+        const done = Math.min(i + BATCH_SIZE, items.length);
+        const pct = Math.round((done / items.length) * 90);
+        els.progressBar.style.width = `${pct}%`;
+        els.progressDetail.textContent = `正在處理影像 (${done} / ${items.length})，失敗：${failedCount} 張...`;
+      }
+
+      // 組裝 Word 表格資料列
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i];
+        const prep = preparedList[i];
+        const cells = [];
+        let cIdx = 0;
+
+        // 1. 編號／線名欄（可選）
+        if (showRoute) {
+          const routeParas = [
+            makePara(it.routeId, { bold: true, align: AlignmentType.CENTER, size: 20 })
+          ];
+          if (it.routeName) {
+            routeParas.push(makePara(it.routeName, { align: AlignmentType.CENTER, size: 18, color: "475569" }));
+          }
+          cells.push(new TableCell({
+            width: { size: colWidths[cIdx++], type: WidthType.DXA },
+            verticalAlign: VerticalAlign.CENTER,
+            borders: cellBorders,
+            margins: cellMargins,
+            children: routeParas
+          }));
+        }
+
+        // 2. 歷史影像欄
+        const imgChildren = [];
+        if (prep && prep.ok) {
+          imgChildren.push(new Paragraph({
+            alignment: AlignmentType.CENTER,
+            spacing: { before: 20, after: 20 },
+            children: [
+              new ImageRun({
+                data: prep.imgObj.data,
+                transformation: {
+                  width: prep.imgObj.width,
+                  height: prep.imgObj.height
+                }
+              })
+            ]
+          }));
+        } else {
+          imgChildren.push(makePara(`［圖檔載入失敗：${it.file}］`, {
+            align: AlignmentType.CENTER,
+            size: 18,
+            color: "DC2626"
+          }));
+        }
+
+        cells.push(new TableCell({
+          width: { size: colWidths[cIdx++], type: WidthType.DXA },
+          verticalAlign: VerticalAlign.CENTER,
+          borders: cellBorders,
+          margins: { top: 80, bottom: 80, left: 80, right: 80 },
+          children: imgChildren
+        }));
+
+        // 3. 簡介欄（caption + note）
+        const introLines = (it.introText || "—").split("\n");
+        cells.push(new TableCell({
+          width: { size: colWidths[cIdx++], type: WidthType.DXA },
+          verticalAlign: VerticalAlign.CENTER,
+          borders: cellBorders,
+          margins: cellMargins,
+          children: introLines.map(line => makePara(line, { size: 19 }))
+        }));
+
+        // 4. 出處欄（source + 可選 link）
+        const sourceParas = [makePara(it.source || "—", { size: 18 })];
+        if (showLink && it.link) {
+          sourceParas.push(makePara(it.link, { size: 15, color: "1D4ED8" }));
+        }
+        cells.push(new TableCell({
+          width: { size: colWidths[cIdx++], type: WidthType.DXA },
+          verticalAlign: VerticalAlign.CENTER,
+          borders: cellBorders,
+          margins: cellMargins,
+          children: sourceParas
+        }));
+
+        bodyRows.push(new TableRow({
+          cantSplit: true, // 防止單筆照片列被腰斬跨頁
+          children: cells
+        }));
+      }
+
+      els.progressBar.style.width = "95%";
+      els.progressDetail.textContent = "正在封裝 .docx 檔案，請稍候...";
+
+      const regionTag = els.regionFilter.value;
+      const doc = new Document({
+        sections: [{
+          properties: {
+            page: {
+              size: { width: 11906, height: 16838 }, // A4 直式 (twips)
+              margin: { top: 850, bottom: 850, left: 850, right: 850 } // 約 1.5 cm
+            }
+          },
+          children: [
+            new Paragraph({
+              alignment: AlignmentType.CENTER,
+              spacing: { after: 140 },
+              children: [
+                new TextRun({
+                  text: `古今鐵道營業線 — 歷史影像一覽表（${regionTag === "ALL" ? "全臺" : regionTag + "區"}，共 ${items.length} 張）`,
+                  font: { name: fontName, eastAsia: fontName },
+                  bold: true,
+                  size: 28
+                })
+              ]
+            }),
+            new Table({
+              width: { size: TOTAL_DXA, type: WidthType.DXA },
+              rows: [headerRow, ...bodyRows]
+            })
+          ]
+        }]
+      });
+
+      try {
+        const blob = await Packer.toBlob(doc);
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `古今鐵道營業線_歷史影像總表_${regionTag}.docx`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 4000);
+
+        els.progressBar.style.width = "100%";
+        els.progressDetail.textContent = failedCount > 0
+          ? `匯出完成！共 ${items.length} 張（有 ${failedCount} 張圖檔無法抓取，已標示於表格內）。`
+          : `匯出完成！共成功嵌入全部 ${items.length} 張圖片。`;
+        showToast(`已成功下載 Word 檔案（共 ${items.length} 張影像）！`, 4000);
+      } catch (err) {
+        console.error(err);
+        showToast(`Word 打包失敗：${err.message}`, 4500);
+      } finally {
+        state.isExporting = false;
+        els.exportDocxBtn.disabled = false;
+        els.exportDocxBtn.textContent = "⬇ 一鍵匯出 Word (.docx)";
+      }
+    }
+
+    // =========================================================================
+    // 6. 初始自動載入（自動區分 GitHub Pages 與預覽環境）
+    // =========================================================================
+    async function initAutoLoad() {
+      const useRemote = isNonHttpOrigin();
+      const base = useRemote ? REMOTE_BASE : "./";
+      state.photoBaseUrl = base + "photos/";
+
+      try {
+        // 同步抓取 photos/meta.json 與 data.json（取中文線名用，失敗不影響主功能）
+        const [metaRes, dataRes] = await Promise.allSettled([
+          fetch(base + "photos/meta.json", { cache: "no-store" }),
+          fetch(base + "data.json", { cache: "no-store" })
+        ]);
+
+        if (dataRes.status === "fulfilled" && dataRes.value.ok) {
+          const dataJson = await dataRes.value.json();
+          state.routeNames = (dataJson && dataJson.data && dataJson.data.names)
+            ? dataJson.data.names
+            : (dataJson.names || {});
+        }
+
+        if (metaRes.status === "fulfilled" && metaRes.value.ok) {
+          state.metaRaw = await metaRes.value.json();
+          els.statusText.textContent = useRemote
+            ? `已自動從線上讀取 photos/meta.json（圖片目錄：${state.photoBaseUrl}）`
+            : `已自動讀取 ./photos/meta.json（圖片目錄：./photos/）`;
+          buildItemsList();
+        } else {
+          throw new Error("無法自動讀取 photos/meta.json");
+        }
+      } catch (err) {
+        console.error(err);
+        els.statusText.textContent = `自動讀取失敗（${err.message}），請點擊上方「載入本機 meta.json」與「選擇本機 photos 資料夾」。`;
+        els.emptyState.classList.remove("hidden");
+      }
+    }
+
+    // =========================================================================
+    // 7. 事件監聽
+    // =========================================================================
+    els.regionFilter.addEventListener("change", renderPreviewTable);
+    els.searchInput.addEventListener("input", renderPreviewTable);
+    els.showRouteCol.addEventListener("change", renderPreviewTable);
+    els.includeLink.addEventListener("change", renderPreviewTable);
+    els.exportDocxBtn.addEventListener("click", exportToDocx);
+    els.printBtn.addEventListener("click", () => window.print());
+
+    // 手動載入本機 meta.json
+    els.metaFileInput.addEventListener("change", (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          state.metaRaw = JSON.parse(reader.result);
+          els.statusText.textContent = `已載入本機檔案：${file.name}`;
+          buildItemsList();
+          showToast(`已載入 ${file.name}，共 ${state.allItems.length} 筆影像`);
+        } catch (err) {
+          showToast(`JSON 格式錯誤：${err.message}`, 4000);
+        }
+      };
+      reader.readAsText(file, "utf-8");
+    });
+
+    // 手動選擇本機 photos 資料夾（離線也可直接打包圖片進 Word）
+    els.folderInput.addEventListener("change", (e) => {
+      const files = Array.from(e.target.files || []);
+      if (files.length === 0) return;
+      state.localImageMap.clear();
+      let metaFileFound = null;
+
+      for (const f of files) {
+        state.localImageMap.set(f.name, f);
+        state.localImageMap.set(f.name.toLowerCase(), f);
+        if (f.name.toLowerCase() === "meta.json") metaFileFound = f;
+      }
+
+      if (metaFileFound) {
+        const reader = new FileReader();
+        reader.onload = () => {
+          try {
+            state.metaRaw = JSON.parse(reader.result);
+            buildItemsList();
+          } catch (_) {}
+        };
+        reader.readAsText(metaFileFound, "utf-8");
+      } else {
+        renderPreviewTable();
+      }
+
+      els.statusText.textContent = `已載入本機圖片資料夾（共 ${files.length} 個檔案），匯出 Word 將優先使用本機高畫質圖檔！`;
+      showToast(`已綁定本機資料夾內的 ${files.length} 個檔案`);
+    });
+
+    window.addEventListener("DOMContentLoaded", initAutoLoad);
+  </script>
+</body>
+</html>
