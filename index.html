@@ -109,9 +109,13 @@
         .legend-item.muted { opacity: 0.35; text-decoration: line-through; }
         .legend-item.photo-active { background: #fff3e0; color: #e65100; font-weight: bold; box-shadow: inset 0 0 0 1px #ffb74d; }
         .legend-item.mil-active { background: #eef3e8; color: #2c3828; font-weight: bold; box-shadow: inset 0 0 0 1px #6b7d54; }
-        .legend-more-btn { font-weight: bold; color: #3949ab; background: #eef1ff; padding: 2px 7px; letter-spacing: 1px; }
+        .legend-more-btn { font-weight: bold; color: #3949ab; background: #eef1ff; padding: 2px 8px; border-radius: 12px; display: inline-flex; align-items: center; justify-content: center; gap: 3px; transition: background-color 0.2s, color 0.2s, padding 0.28s cubic-bezier(0.25, 0.8, 0.25, 1), transform 0.2s; }
         .legend-more-btn:hover { background: #dce2ff; }
-        .legend-more-btn.open { background: var(--primary); color: #fff; }
+        .legend-more-btn .more-dots { letter-spacing: 1px; line-height: 1; }
+        .legend-more-btn .more-collapse { display: none; font-size: 14px; line-height: 1; font-weight: 700; }
+        .legend-more-btn.open { background: #e8eaf6; color: #1a237e; padding: 2px 7px; border-radius: 999px; }
+        .legend-more-btn.open .more-dots { display: none; }
+        .legend-more-btn.open .more-collapse { display: inline-block; }
         .legend-extra-wrap { display: inline-flex; align-items: center; gap: 8px; max-width: 0; opacity: 0; overflow: hidden; white-space: nowrap; transform: translateX(-6px); pointer-events: none; transition: max-width 0.32s cubic-bezier(0.25, 0.8, 0.25, 1), opacity 0.24s ease, transform 0.28s cubic-bezier(0.25, 0.8, 0.25, 1); }
         .legend-extra-wrap.open { max-width: 260px; opacity: 1; transform: translateX(0); pointer-events: auto; }
         .mil-sub-row { display: none; align-items: center; gap: 8px; flex-wrap: wrap; border-top: 1px dashed #d5dec9; padding-top: 5px; font-size: 11.5px; color: #2c3828; }
@@ -329,7 +333,6 @@
             <span class="legend-item" id="lg-st" onclick="setStationsVisibility(!showStations)" title="點擊切換顯示/隱藏車站">
                 <span class="lg-dot"></span>車站
             </span>
-            <span class="legend-item legend-more-btn" id="lg-more" onclick="toggleLegendMore()" role="button" tabindex="0" aria-expanded="false" title="展開／收合更多圖層選項">……</span>
             <span class="legend-extra-wrap" id="legend-extra-wrap">
                 <span class="legend-item" id="lg-photo" onclick="togglePhotoOnlyMode()" title="點擊切換僅顯示有歷史照片的路線">
                     📷 有照
@@ -338,6 +341,7 @@
                     🎖 軍用線 (I)
                 </span>
             </span>
+            <span class="legend-item legend-more-btn" id="lg-more" onclick="toggleLegendMore()" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();toggleLegendMore();}" role="button" tabindex="0" aria-expanded="false" title="展開更多圖層選項"><span class="more-dots">•••</span><span class="more-collapse">‹</span></span>
         </div>
         <div id="mil-sub-row" class="mil-sub-row">
             <span class="legend-item" id="lg-mil-army" onclick="toggleMilitarySubGroup('army_1895')" title="切換顯示 1895–1898 陸軍軍用輕便鐵道（I1–I8）">
@@ -1260,6 +1264,7 @@
             if (moreBtn) {
                 moreBtn.classList.toggle('open', legendMoreOpen);
                 moreBtn.setAttribute('aria-expanded', String(legendMoreOpen));
+                moreBtn.title = legendMoreOpen ? '收合進階圖層選項' : '展開更多圖層選項';
             }
             updateMilitaryLayersVisibility();
         }
