@@ -109,6 +109,11 @@
         .legend-item.muted { opacity: 0.35; text-decoration: line-through; }
         .legend-item.photo-active { background: #fff3e0; color: #e65100; font-weight: bold; box-shadow: inset 0 0 0 1px #ffb74d; }
         .legend-item.mil-active { background: #eef3e8; color: #2c3828; font-weight: bold; box-shadow: inset 0 0 0 1px #6b7d54; }
+        .legend-more-btn { font-weight: bold; color: #3949ab; background: #eef1ff; padding: 2px 7px; letter-spacing: 1px; }
+        .legend-more-btn:hover { background: #dce2ff; }
+        .legend-more-btn.open { background: var(--primary); color: #fff; }
+        .legend-extra-wrap { display: inline-flex; align-items: center; gap: 8px; max-width: 0; opacity: 0; overflow: hidden; white-space: nowrap; transform: translateX(-6px); pointer-events: none; transition: max-width 0.32s cubic-bezier(0.25, 0.8, 0.25, 1), opacity 0.24s ease, transform 0.28s cubic-bezier(0.25, 0.8, 0.25, 1); }
+        .legend-extra-wrap.open { max-width: 260px; opacity: 1; transform: translateX(0); pointer-events: auto; }
         .mil-sub-row { display: none; align-items: center; gap: 8px; flex-wrap: wrap; border-top: 1px dashed #d5dec9; padding-top: 5px; font-size: 11.5px; color: #2c3828; }
         .mil-sub-row.open { display: flex; }
         .mil-notice-bar { background: #f4f7ef; border: 1px solid #c5d1b4; border-left: 4px solid #4d5d3b; border-radius: 7px; padding: 7px 10px; font-size: 12px; color: #2c3828; line-height: 1.5; margin-bottom: 10px; }
@@ -177,6 +182,8 @@
         .narrative-para:last-child { margin-bottom: 0; }
         .narrative-route-link { color: #1565c0; font-weight: bold; text-decoration: underline; text-decoration-color: #64b5f6; text-underline-offset: 3px; cursor: pointer; padding: 0 1px; border-radius: 3px; transition: 0.15s; }
         .narrative-route-link:hover { background: #1a237e; color: #fff; text-decoration: none; }
+        .narrative-route-link.military-link { color: #3d4d36; text-decoration-color: #8fa377; }
+        .narrative-route-link.military-link:hover { background: #2c3828; color: #fef3c7; text-decoration: none; }
         .fn-sup { color: #1565c0; font-weight: bold; font-size: 10.5px; cursor: pointer; padding: 0 1px; margin: 0; user-select: none; vertical-align: super; line-height: 0; }
         .fn-sup:hover { color: #d32f2f; text-decoration: underline; }
         .narrative-fn-box { margin-top: 6px; padding-top: 5px; border-top: 1px dashed #cfd8dc; font-size: 11px; color: #546e7a; line-height: 1.35; }
@@ -322,11 +329,14 @@
             <span class="legend-item" id="lg-st" onclick="setStationsVisibility(!showStations)" title="點擊切換顯示/隱藏車站">
                 <span class="lg-dot"></span>車站
             </span>
-            <span class="legend-item" id="lg-photo" onclick="togglePhotoOnlyMode()" title="點擊切換僅顯示有歷史照片的路線">
-                📷 有照
-            </span>
-            <span class="legend-item" id="lg-mil" onclick="toggleMilitaryLayer()" title="前史參考圖層（非營業線）：載入並顯示 I 區軍用輕便鐵道（1895–1908）">
-                🎖 軍用線 (I)
+            <span class="legend-item legend-more-btn" id="lg-more" onclick="toggleLegendMore()" role="button" tabindex="0" aria-expanded="false" title="展開／收合更多圖層選項">……</span>
+            <span class="legend-extra-wrap" id="legend-extra-wrap">
+                <span class="legend-item" id="lg-photo" onclick="togglePhotoOnlyMode()" title="點擊切換僅顯示有歷史照片的路線">
+                    📷 有照
+                </span>
+                <span class="legend-item" id="lg-mil" onclick="toggleMilitaryLayer()" title="前史參考圖層（非營業線）：載入並顯示 I 區軍用輕便鐵道（1895–1908）">
+                    🎖 軍用線 (I)
+                </span>
             </span>
         </div>
         <div id="mil-sub-row" class="mil-sub-row">
@@ -478,7 +488,13 @@
             return String(val).trim();
         }
 
-        fetch('photos/meta.json?t=' + Date.now())
+        const IS_BLOB_OR_FILE_ENV = !/^https?:$/i.test(window.location.protocol);
+        const REMOTE_GITHUB_BASE = 'https://geonametw.github.io/Taiwan_railway_HGIS/';
+        function resolveAssetUrl(relPath) {
+            return IS_BLOB_OR_FILE_ENV ? `${REMOTE_GITHUB_BASE}${relPath}` : relPath;
+        }
+
+        fetch(resolveAssetUrl('photos/meta.json?t=' + Date.now()))
             .then(r => r.ok ? r.json() : {})
             .then(meta => {
                 ROUTE_PHOTO_META = meta || {};
@@ -1019,6 +1035,7 @@
         let showStations = true;
         let hiddenLineTypes = new Set();
         let onlyPhotoRoutes = false;
+        let legendMoreOpen = false;
         let randomPhotoOnly = false;
         let isRandomExploreActive = false;
         let lastFeatureClickTime = 0;
@@ -1031,6 +1048,7 @@
         let militaryRouteLayers = [];
         let militaryStationLayers = [];
         let militaryMetaInfo = null;
+        let militaryAutoOpenedByJump = false;
 
         function isMilitaryFeature(f) {
             if (!f) return false;
@@ -1232,6 +1250,18 @@
             updateMapHighlightStyles();
             if (dropdown.style.display === 'block') renderList(input.value);
             showToast(onlyPhotoRoutes ? '📷 僅顯示有歷史照片的路線' : '🗺️ 已恢復顯示全部路線');
+        }
+
+        function toggleLegendMore(forceState) {
+            legendMoreOpen = (typeof forceState === 'boolean') ? forceState : !legendMoreOpen;
+            const extraWrap = document.getElementById('legend-extra-wrap');
+            const moreBtn = document.getElementById('lg-more');
+            if (extraWrap) extraWrap.classList.toggle('open', legendMoreOpen);
+            if (moreBtn) {
+                moreBtn.classList.toggle('open', legendMoreOpen);
+                moreBtn.setAttribute('aria-expanded', String(legendMoreOpen));
+            }
+            updateMilitaryLayersVisibility();
         }
 
         const opacityBox = document.getElementById('opacity-box');
@@ -1563,7 +1593,7 @@
             const lgMil = document.getElementById('lg-mil');
             const milSubRow = document.getElementById('mil-sub-row');
             if (lgMil) lgMil.classList.toggle('mil-active', showMilitaryLayer);
-            if (milSubRow) milSubRow.classList.toggle('open', showMilitaryLayer);
+            if (milSubRow) milSubRow.classList.toggle('open', showMilitaryLayer && legendMoreOpen);
 
             const lgArmy = document.getElementById('lg-mil-army');
             const lgExp = document.getElementById('lg-mil-exp');
@@ -1632,7 +1662,7 @@
             militaryDataLoadingPromise = (async () => {
                 try {
                     if (!silent) showToast('🎖 正在載入 I 區軍用輕便鐵道圖資…');
-                    const res = await fetch('military.json?t=' + Date.now());
+                    const res = await fetch(resolveAssetUrl('military.json?t=' + Date.now()));
                     if (!res.ok) throw new Error(`HTTP ${res.status}`);
                     const mData = await res.json();
                     militaryMetaInfo = mData.meta || null;
@@ -1844,11 +1874,13 @@
                 const ok = await loadMilitaryDataOnce(false);
                 if (!ok) return;
                 showMilitaryLayer = true;
+                militaryAutoOpenedByJump = false;
                 updateMapHighlightStyles();
                 if (dropdown.style.display === 'block') renderList(input.value);
                 showToast('🎖 已開啟 I 區軍用輕便鐵道參考圖層（1895–1908，非營業線）');
             } else {
                 showMilitaryLayer = false;
+                militaryAutoOpenedByJump = false;
                 updateMapHighlightStyles();
                 if (dropdown.style.display === 'block') renderList(input.value);
                 showToast('🗺️ 已隱藏 I 區軍用輕便鐵道圖層');
@@ -1957,7 +1989,7 @@
 
             if (metaArr.length > 0 && metaArr.some(m => m && m.file)) {
                 currentPhotoList = metaArr.filter(m => m && m.file).map(m => ({
-                    src: (m.file.startsWith('http') || m.file.startsWith('photos/')) ? m.file : `photos/${m.file}`,
+                    src: (m.file.startsWith('http') || m.file.startsWith('photos/')) ? m.file : resolveAssetUrl(`photos/${m.file}`),
                     caption: m.caption || `${p.name} 歷史影像`,
                     note: m.note || '',
                     source: m.source || '',
@@ -2003,8 +2035,8 @@
             const candidates = [];
             codes.forEach(c => {
                 exts.forEach(ext => {
-                    candidates.push(`photos/${c}.${ext}`);
-                    candidates.push(`${c}.${ext}`);
+                    candidates.push(resolveAssetUrl(`photos/${c}.${ext}`));
+                    candidates.push(resolveAssetUrl(`${c}.${ext}`));
                 });
             });
 
@@ -2113,9 +2145,14 @@
             if (/^I\d+(?:-.+)?$/i.test(normCode) && !militaryDataLoaded) {
                 const ok = await loadMilitaryDataOnce(false);
                 if (ok) {
+                    if (!showMilitaryLayer) militaryAutoOpenedByJump = true;
                     showMilitaryLayer = true;
                     updateMilitaryLayersVisibility();
                 }
+            } else if (/^I\d+(?:-.+)?$/i.test(normCode) && !showMilitaryLayer) {
+                militaryAutoOpenedByJump = true;
+                showMilitaryLayer = true;
+                updateMilitaryLayersVisibility();
             }
 
             if (selectedGroupKey === parentKey && familyMembersMap[parentKey]) {
@@ -2168,7 +2205,10 @@
             const lineNamesToCode = {};
             const bareSubNamesToCode = {};
 
+            const isMilitaryCode = (code) => /^I\d+(?:-.+)?$/i.test(String(code || ''));
+
             const isTargetAvailable = (code) => {
+                if (isMilitaryCode(code)) return Boolean(ROUTE_CODE_REF_MAP[code] || routeByIdMap[code] || globalNarrativesMap[code]);
                 const pk = code.split('-')[0];
                 return Boolean(routeByIdMap[code] || masterRouteFeatureMap[code] || masterRouteFeatureMap[pk] || globalNarrativesMap[code]);
             };
@@ -2199,6 +2239,7 @@
             });
 
             Object.entries(ROUTE_CODE_REF_MAP).forEach(([code, ref]) => {
+                if (isMilitaryCode(code)) return;
                 if (!(code === groupKey || code.startsWith(groupKey + '-'))) {
                     registerName(code, ref, false);
                 }
@@ -2206,8 +2247,12 @@
 
             const placeholders = [];
             const makeLinkPlaceholder = (code, displayHtml) => {
-                const refTitle = ROUTE_CODE_REF_MAP[code] ? `${code} ${ROUTE_CODE_REF_MAP[code]}線` : code;
-                const tag = `<a href="javascript:void(0)" class="narrative-route-link" onclick="jumpToRouteById('${code}')" title="點擊切換至「${escapeHtml(refTitle)}」路線資訊欄">${displayHtml}</a>`;
+                const isMil = isMilitaryCode(code);
+                const refTitle = isMil
+                    ? `非營業線｜${code} ${ROUTE_CODE_REF_MAP[code] || ''}`
+                    : (ROUTE_CODE_REF_MAP[code] ? `${code} ${ROUTE_CODE_REF_MAP[code]}線` : code);
+                const cls = isMil ? 'narrative-route-link military-link' : 'narrative-route-link';
+                const tag = `<a href="javascript:void(0)" class="${cls}" onclick="jumpToRouteById('${code}')" title="點擊切換至「${escapeHtml(refTitle)}」路線資訊欄">${displayHtml}</a>`;
                 const token = `\uE000LNK${placeholders.length}\uE000`;
                 placeholders.push(tag);
                 return token;
@@ -3007,6 +3052,7 @@
             onlyPhotoRoutes = false;
             const lgPhoto = document.getElementById('lg-photo');
             if (lgPhoto) lgPhoto.classList.remove('photo-active');
+            toggleLegendMore(false);
             currentFilterYear = 'all'; yearSelect.value = 'all';
             yearFilterMode = 'hide'; yearModeSelect.value = 'hide';
             yfBar.classList.remove('open');
@@ -3112,6 +3158,10 @@
             stopPhotoAutoPlay();
             document.body.classList.remove('drawer-open');
             setSheetState('half');
+            if (militaryAutoOpenedByJump) {
+                showMilitaryLayer = false;
+                militaryAutoOpenedByJump = false;
+            }
             applyYearFilter();
             map.closePopup();
         }
@@ -3329,7 +3379,7 @@
             });
         }
 
-        fetch('data.json?t=' + Date.now())
+        fetch(resolveAssetUrl('data.json?t=' + Date.now()))
             .then(response => { if (!response.ok) throw new Error(`HTTP ${response.status}`); return response.json(); })
             .then(rawData => {
                 const geoData = rawData.data || rawData;
