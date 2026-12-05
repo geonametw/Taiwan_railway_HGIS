@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
-    <title>古今鐵道營業線 HGIS 查詢系統 v11.11</title>
+    <title>古今鐵道營業線 HGIS 查詢系統 v12.0</title>
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
     <style>
         @font-face {
@@ -108,6 +108,13 @@
         .legend-item:hover { background: #f0f4ff; }
         .legend-item.muted { opacity: 0.35; text-decoration: line-through; }
         .legend-item.photo-active { background: #fff3e0; color: #e65100; font-weight: bold; box-shadow: inset 0 0 0 1px #ffb74d; }
+        .legend-item.mil-active { background: #eef3e8; color: #2c3828; font-weight: bold; box-shadow: inset 0 0 0 1px #6b7d54; }
+        .mil-sub-row { display: none; align-items: center; gap: 8px; flex-wrap: wrap; border-top: 1px dashed #d5dec9; padding-top: 5px; font-size: 11.5px; color: #2c3828; }
+        .mil-sub-row.open { display: flex; }
+        .mil-notice-bar { background: #f4f7ef; border: 1px solid #c5d1b4; border-left: 4px solid #4d5d3b; border-radius: 7px; padding: 7px 10px; font-size: 12px; color: #2c3828; line-height: 1.5; margin-bottom: 10px; }
+        .drawer-header.military-theme { background: linear-gradient(135deg, #253021 0%, #3d4d36 100%); border-bottom-color: #c5d1b4; }
+        .narrative-card.military-card { border-left-color: #4d5d3b; background: #f9fbf7; border-color: #dce4d2; }
+        .narrative-card.military-card .narrative-meta-box { background: #eef3e8; color: #2c3828; }
         .lg-line { width: 18px; height: 4px; border-radius: 2px; display: inline-block; }
         .lg-dash { width: 18px; height: 0; border-top: 3px dashed #222; display: inline-block; }
         .lg-dot { width: 8px; height: 8px; border-radius: 50%; background: #fff; border: 2px solid var(--primary); display: inline-block; }
@@ -318,6 +325,17 @@
             <span class="legend-item" id="lg-photo" onclick="togglePhotoOnlyMode()" title="點擊切換僅顯示有歷史照片的路線">
                 📷 有照
             </span>
+            <span class="legend-item" id="lg-mil" onclick="toggleMilitaryLayer()" title="前史參考圖層（非營業線）：載入並顯示 I 區軍用輕便鐵道（1895–1908）">
+                🎖 軍用線 (I)
+            </span>
+        </div>
+        <div id="mil-sub-row" class="mil-sub-row">
+            <span class="legend-item" id="lg-mil-army" onclick="toggleMilitarySubGroup('army_1895')" title="切換顯示 1895–1898 陸軍軍用輕便鐵道（I1–I8）">
+                <span style="width:16px;height:0;border-top:3px dashed #4d5d3b;display:inline-block;"></span>I1–I8 軍用線
+            </span>
+            <span class="legend-item" id="lg-mil-exp" onclick="toggleMilitarySubGroup('expedient_1904')" title="切換顯示 1904–1908 日俄戰爭軍用速成線（I9 雙螺旋線）">
+                <span style="width:16px;height:0;border-top:3px dashed #b45309;display:inline-block;"></span>I9 速成線
+            </span>
         </div>
         <div id="opacity-box">
             <span>🗺️ 古地圖透明度</span>
@@ -374,7 +392,7 @@
                 <div id="drawer-narrative-container"></div>
             </div>
 
-            <div class="info-block-plain">
+            <div class="info-block-plain" id="drawer-stats-block">
                 <div class="info-block-title"><span>📜 統計沿革</span></div>
                 <div id="drawer-table-container"></div>
             </div>
@@ -1005,6 +1023,23 @@
         let isRandomExploreActive = false;
         let lastFeatureClickTime = 0;
 
+        /* 🎖 I 區軍用輕便鐵道（獨立 military.json，預設關閉、按需載入，與 A–H 營業線隔離） */
+        let militaryDataLoaded = false;
+        let militaryDataLoadingPromise = null;
+        let showMilitaryLayer = false;
+        let hiddenMilitarySubGroups = new Set();
+        let militaryRouteLayers = [];
+        let militaryStationLayers = [];
+        let militaryMetaInfo = null;
+
+        function isMilitaryFeature(f) {
+            if (!f) return false;
+            const p = f.properties || {};
+            if (p.category === 'military' || p.is_commercial === false || f._isMilitary) return true;
+            const rid = String(p.route_id || p.parent_id || '');
+            return /^I\d+(?:-.+)?$/i.test(rid);
+        }
+
         function escapeHtml(str) {
             return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
         }
@@ -1470,6 +1505,7 @@
             }
 
             allStationLayers.forEach(stLayer => {
+                if (stLayer._isMilitaryStation) return;
                 if (!showStations) {
                     if (map.hasLayer(stLayer)) map.removeLayer(stLayer);
                     return;
@@ -1497,8 +1533,333 @@
                 }
             });
 
+            updateMilitaryLayersVisibility();
             updateVisibleStationTooltips();
         }
+
+        function getMilitaryLineStyle(feature, selectionRole = 'none') {
+            const p = feature.properties || {};
+            const isExp = p.sub_group === 'expedient_1904' || p.route_id === 'I9';
+            const isOld = p.line_type === '舊線';
+            if (selectionRole === 'primary' || selectionRole === true) {
+                return { color: '#d32f2f', weight: isOld ? 5.5 : 7, opacity: 1, dashArray: isOld ? '5, 5' : '10, 4, 2, 4' };
+            }
+            if (selectionRole === 'sibling') {
+                return { color: '#e65100', weight: 3.5, opacity: 0.65, dashArray: '5, 5' };
+            }
+            if (activeOperatorFilter || selectedGroupKey) {
+                return { color: '#788270', weight: 2.5, opacity: 0.45, dashArray: isOld ? '3, 4' : '8, 4, 2, 4' };
+            }
+            if (isExp) {
+                return { color: '#b45309', weight: 4.2, opacity: 0.94, dashArray: '7, 4' };
+            }
+            if (isOld) {
+                return { color: '#64748b', weight: 2.6, opacity: 0.85, dashArray: '3, 4' };
+            }
+            return { color: '#4d5d3b', weight: 3.4, opacity: 0.92, dashArray: '9, 4, 2, 4' };
+        }
+
+        function updateMilitaryLayersVisibility() {
+            const lgMil = document.getElementById('lg-mil');
+            const milSubRow = document.getElementById('mil-sub-row');
+            if (lgMil) lgMil.classList.toggle('mil-active', showMilitaryLayer);
+            if (milSubRow) milSubRow.classList.toggle('open', showMilitaryLayer);
+
+            const lgArmy = document.getElementById('lg-mil-army');
+            const lgExp = document.getElementById('lg-mil-exp');
+            if (lgArmy) lgArmy.classList.toggle('muted', hiddenMilitarySubGroups.has('army_1895'));
+            if (lgExp) lgExp.classList.toggle('muted', hiddenMilitarySubGroups.has('expedient_1904'));
+
+            if (!militaryDataLoaded) return;
+
+            const isLowZoom = map.getZoom() <= 10;
+            const siblingLayers = [];
+            const primaryLayers = [];
+
+            militaryRouteLayers.forEach(l => {
+                const f = l.feature;
+                const p = f.properties || {};
+                const role = getRouteSelectionRole(f);
+                const isSelectedFamily = (role !== 'none');
+                const subGrp = p.sub_group || (p.route_id === 'I9' ? 'expedient_1904' : 'army_1895');
+
+                const typeHidden = isLineTypeHidden(f) && !isSelectedFamily;
+                const subHidden = hiddenMilitarySubGroups.has(subGrp) && !isSelectedFamily;
+                const yearHidden = (currentFilterYear !== 'all' && yearFilterMode === 'hide' && !isSelectedFamily);
+
+                if ((!showMilitaryLayer && !isSelectedFamily) || typeHidden || subHidden || yearHidden) {
+                    if (map.hasLayer(l)) map.removeLayer(l);
+                    return;
+                }
+                if (!map.hasLayer(l)) l.addTo(map);
+                l.setStyle(getMilitaryLineStyle(f, role));
+                if (role === 'sibling') siblingLayers.push(l);
+                if (role === 'primary') primaryLayers.push(l);
+            });
+
+            siblingLayers.forEach(l => { if (l.bringToFront) l.bringToFront(); });
+            primaryLayers.forEach(l => { if (l.bringToFront) l.bringToFront(); });
+
+            militaryStationLayers.forEach(stLayer => {
+                const stFeat = stLayer.feature;
+                const boundKeys = stFeat.properties._boundGroupKeys || [];
+                const inSelectedFamily = Boolean(selectedGroupKey && boundKeys.includes(selectedGroupKey));
+                const isPrimarySt = inSelectedFamily && isStationOnActiveSubRoute(stFeat);
+
+                if (!showStations || (!showMilitaryLayer && !inSelectedFamily) || (isLowZoom && !inSelectedFamily)) {
+                    if (map.hasLayer(stLayer)) map.removeLayer(stLayer);
+                    return;
+                }
+                if (currentFilterYear !== 'all' && yearFilterMode === 'hide' && !inSelectedFamily) {
+                    if (map.hasLayer(stLayer)) map.removeLayer(stLayer);
+                    return;
+                }
+                if (!map.hasLayer(stLayer)) stLayer.addTo(map);
+                stLayer.setStyle(isPrimarySt
+                    ? { radius: 6, fillColor: '#fef08a', color: '#d32f2f', weight: 2.5, opacity: 1, fillOpacity: 1 }
+                    : inSelectedFamily
+                        ? { radius: 4.8, fillColor: '#fef08a', color: '#4d5d3b', weight: 2, opacity: 0.9, fillOpacity: 0.95 }
+                        : { radius: 4.5, fillColor: '#4d5d3b', color: '#ffffff', weight: 1.5, opacity: 0.95, fillOpacity: 0.95 }
+                );
+                if (isPrimarySt && stLayer.bringToFront) stLayer.bringToFront();
+            });
+        }
+
+        async function loadMilitaryDataOnce(silent = false) {
+            if (militaryDataLoaded) return true;
+            if (militaryDataLoadingPromise) return militaryDataLoadingPromise;
+
+            militaryDataLoadingPromise = (async () => {
+                try {
+                    if (!silent) showToast('🎖 正在載入 I 區軍用輕便鐵道圖資…');
+                    const res = await fetch('military.json?t=' + Date.now());
+                    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                    const mData = await res.json();
+                    militaryMetaInfo = mData.meta || null;
+
+                    const mNames = mData.names || {};
+                    Object.entries(mNames).forEach(([k, v]) => {
+                        if (v && String(v).trim()) {
+                            customNamesDict[k] = String(v).trim();
+                            ROUTE_CODE_REF_MAP[k] = String(v).trim().replace(/線$/, '');
+                        }
+                    });
+
+                    const mNarratives = mData.narratives || {};
+                    const normalizedMilNar = normalizeNarrativesRegistry(mNarratives);
+                    Object.assign(globalNarrativesMap, normalizedMilNar);
+
+                    const mFeatures = Array.isArray(mData.features) ? mData.features : [];
+                    const mLineFeats = [];
+                    const mStationFeats = [];
+
+                    mFeatures.forEach(f => {
+                        if (!f || !f.geometry) return;
+                        f._isMilitary = true;
+                        const p = f.properties || {};
+                        p.category = 'military';
+                        p.is_commercial = false;
+                        if (f.geometry.type === 'Point') {
+                            mStationFeats.push(f);
+                            searchableStations.push(f);
+                        } else {
+                            f._bbox = getGeometryBBox(f.geometry);
+                            mLineFeats.push(f);
+                            const gk = p.parent_id || p.route_id || p.name;
+                            if (p.name && !routeKeyToNameMap[gk]) routeKeyToNameMap[gk] = p.name;
+                            if (!masterRouteFeatureMap[gk] || p.line_type === '主線') masterRouteFeatureMap[gk] = f;
+                        }
+                    });
+
+                    buildFamilyRegistry(mLineFeats);
+
+                    const BBOX_PAD = 0.015;
+                    mStationFeats.forEach(st => {
+                        const [px, py] = st.geometry.coordinates;
+                        const p = st.properties || {};
+                        const boundFeatures = [];
+                        const boundGroupKeys = new Set();
+                        const boundRouteIds = new Set();
+
+                        if (Array.isArray(p.route_ids) && p.route_ids.length > 0) {
+                            p.route_ids.forEach(rid => {
+                                const rf = routeByIdMap[rid] || masterRouteFeatureMap[rid];
+                                if (rf) boundFeatures.push(rf);
+                                const gk = rid.split('-')[0];
+                                boundGroupKeys.add(gk);
+                                boundRouteIds.add(rid);
+                            });
+                        } else {
+                            mLineFeats.forEach(rf => {
+                                const b = rf._bbox;
+                                if (b && (px < b.minX - BBOX_PAD || px > b.maxX + BBOX_PAD || py < b.minY - BBOX_PAD || py > b.maxY + BBOX_PAD)) return;
+                                const d = minDistToGeometryMeters(px, py, rf.geometry);
+                                if (d <= 1500) {
+                                    boundFeatures.push(rf);
+                                    const gk = rf.properties.parent_id || rf.properties.route_id;
+                                    const rid = rf.properties.route_id;
+                                    if (gk) boundGroupKeys.add(gk);
+                                    if (rid) boundRouteIds.add(rid);
+                                }
+                            });
+                        }
+                        st.properties._boundRouteFeatures = boundFeatures;
+                        st.properties._boundGroupKeys = Array.from(boundGroupKeys);
+                        st.properties._boundRouteIds = Array.from(boundRouteIds);
+                        st._ownYearRanges = parseYearRangesFromFeature(p, null);
+                        st._normName = normalizeSearchText(p.name);
+                    });
+
+                    mLineFeats.forEach(f => {
+                        const p = f.properties || {};
+                        f._yearRanges = parseYearRangesFromFeature(p, null);
+                        f._opSet = new Set(p.operator ? p.operator.split('／').map(s => s.trim()).filter(Boolean) : []);
+                    });
+
+                    const existingIds = new Set(searchableRoutes.map(f => (f.properties && f.properties.route_id) || ''));
+                    Object.keys(familyMembersMap)
+                        .filter(gk => /^I\d+/i.test(gk))
+                        .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
+                        .forEach(gk => {
+                            (familyMembersMap[gk] || []).forEach(m => {
+                                if (!m || !m.feature || existingIds.has(m.id)) return;
+                                existingIds.add(m.id);
+                                const f = m.feature;
+                                const p = f.properties || {};
+                                const narObj = globalNarrativesMap[m.id];
+                                const cleanSec = (m.section || p.section || (narObj && narObj.sectionText) || '').trim();
+                                const displayName = customNamesDict[m.id] || p.name || m.id;
+                                const narText = narObj ? normalizeSearchText([narObj.sectionText, narObj.openDate, ...(narObj.paragraphs || [])].join(' ')) : '';
+
+                                f._searchCache = {
+                                    rid: m.id,
+                                    gk,
+                                    isSub: (m.id !== gk),
+                                    displayName,
+                                    code: normalizeSearchText(m.id),
+                                    name: normalizeSearchText(displayName),
+                                    tai: normalizeSearchText(displayName),
+                                    taiCompact: compactSearchText(displayName),
+                                    taiToned: normalizeTailoToned(displayName),
+                                    taiTonedCompact: compactTailoToned(displayName),
+                                    alt: '軍用線 軍用輕便鐵道 軍用速成線',
+                                    ops: normalizeSearchText(p.operator || ''),
+                                    gaugeStr: p.gauge ? String(p.gauge) : '',
+                                    narText,
+                                    firstChar: 'I',
+                                    cleanSec,
+                                    shortSec16: cleanSec ? (cleanSec.length > 16 ? cleanSec.slice(0, 16) + '…' : cleanSec) : ''
+                                };
+                                searchableRoutes.push(f);
+                            });
+                        });
+
+                    if (window._sortedSearchableRoutes) {
+                        window._sortedSearchableRoutes = searchableRoutes.slice().sort((a, b) => {
+                            const ta = a._searchCache.taiCompact;
+                            const tb = b._searchCache.taiCompact;
+                            return ta.localeCompare(tb) || String(a.properties.route_id || '').localeCompare(String(b.properties.route_id || ''), undefined, { numeric: true });
+                        });
+                    }
+
+                    L.geoJSON({ type: 'FeatureCollection', features: mFeatures }, {
+                        style: feature => Object.assign({ smoothFactor: 1.2 }, getMilitaryLineStyle(feature, 'none')),
+                        pointToLayer: function(feature, latlng) {
+                            const marker = L.circleMarker(latlng, {
+                                radius: 4.5, fillColor: '#4d5d3b', color: '#ffffff', weight: 1.5, opacity: 0.95, fillOpacity: 0.95, interactive: true
+                            });
+                            marker._isMilitaryStation = true;
+                            marker._stationName = `◆ ${(feature.properties && feature.properties.name) || '兵站'}`;
+                            marker._labelBound = false;
+                            return marker;
+                        },
+                        onEachFeature: function(feature, layer) {
+                            if (feature.geometry && feature.geometry.type === 'Point') {
+                                militaryStationLayers.push(layer);
+                                allStationLayers.push(layer);
+                                (feature.properties._boundGroupKeys || []).forEach(k => {
+                                    if (!groupStationsMap[k]) groupStationsMap[k] = [];
+                                    groupStationsMap[k].push(layer);
+                                });
+                                layer.bindPopup(() => buildMilitaryStationPopupContent(feature), { className: 'custom-popup', maxWidth: 280 });
+                                layer.on('click', (e) => {
+                                    lastFeatureClickTime = Date.now();
+                                    if (svSelectMode && e.latlng) {
+                                        layer.closePopup();
+                                        setSvSelectMode(false);
+                                        openGoogleStreetView(e.latlng.lat, e.latlng.lng);
+                                    }
+                                });
+                            } else {
+                                militaryRouteLayers.push(layer);
+                                layer.on('click', (e) => {
+                                    lastFeatureClickTime = Date.now();
+                                    if (svSelectMode && e.latlng) {
+                                        setSvSelectMode(false);
+                                        openGoogleStreetView(e.latlng.lat, e.latlng.lng);
+                                        return;
+                                    }
+                                    setTimeout(() => { input.blur(); syncDisplay(); }, 0);
+                                    highlightRouteGroup(feature, false, layer);
+                                });
+                            }
+                        }
+                    });
+
+                    militaryDataLoaded = true;
+                    return true;
+                } catch (err) {
+                    console.warn('military.json load failed:', err);
+                    if (!silent) showToast('⚠️ 找不到 military.json，請確認檔案已放於同目錄');
+                    return false;
+                } finally {
+                    militaryDataLoadingPromise = null;
+                }
+            })();
+
+            return militaryDataLoadingPromise;
+        }
+
+        function buildMilitaryStationPopupContent(feature) {
+            const p = feature.properties || {};
+            const coords = (feature.geometry && feature.geometry.coordinates) || [];
+            const lng = coords[0], lat = coords[1];
+            const svBtn = (lat !== undefined && lng !== undefined)
+                ? `<span class="route-badge" style="background:#f57f17;color:#fff;margin-left:6px;cursor:pointer;font-size:11px;padding:2px 6px;" onclick="openGoogleStreetView(${lat}, ${lng}, '${escapeHtml(p.name || '軍用停車場')}')" title="於原視窗開啟此地點的 Google 街景">🚶 街景</span>`
+                : '';
+            const boundKeys = p._boundGroupKeys || [];
+            const routeButtons = boundKeys.map(k => {
+                const rName = routeKeyToNameMap[k] || k;
+                return `<span class="route-badge" style="background:#3d4d36;margin-right:4px;margin-top:4px;cursor:pointer;" onclick="selectRouteByGroupKey('${k}')">🎖 ${escapeHtml(k)} ${escapeHtml(rName)}</span>`;
+            }).join('');
+            return `
+                <div style="font-size:15px;font-weight:bold;color:#2c3828;display:flex;align-items:center;justify-content:space-between;"><span>◆ ${escapeHtml(p.name || '軍用停車場')}</span>${svBtn}</div>
+                <div style="margin-top:4px;font-size:11.5px;color:#556b2f;font-weight:bold;">非營業線｜軍用停車場／兵站（${escapeHtml(p.period || '1895–1908')}）</div>
+                ${routeButtons ? `<div style="margin-top:5px;font-size:12px;color:#555;">點擊查看關聯路線：<br>${routeButtons}</div>` : ''}
+            `;
+        }
+
+        window.toggleMilitaryLayer = async function() {
+            if (!showMilitaryLayer) {
+                const ok = await loadMilitaryDataOnce(false);
+                if (!ok) return;
+                showMilitaryLayer = true;
+                updateMapHighlightStyles();
+                if (dropdown.style.display === 'block') renderList(input.value);
+                showToast('🎖 已開啟 I 區軍用輕便鐵道參考圖層（1895–1908，非營業線）');
+            } else {
+                showMilitaryLayer = false;
+                updateMapHighlightStyles();
+                if (dropdown.style.display === 'block') renderList(input.value);
+                showToast('🗺️ 已隱藏 I 區軍用輕便鐵道圖層');
+            }
+        };
+
+        window.toggleMilitarySubGroup = function(subKey) {
+            if (hiddenMilitarySubGroups.has(subKey)) hiddenMilitarySubGroups.delete(subKey);
+            else hiddenMilitarySubGroups.add(subKey);
+            updateMilitaryLayersVisibility();
+        };
 
         function renderCurrentDrawerPhoto() {
             const photoBox = document.getElementById('drawer-photo-box');
@@ -1744,10 +2105,18 @@
             }
         };
 
-        window.jumpToRouteById = function(targetCode) {
+        window.jumpToRouteById = async function(targetCode) {
             if (!targetCode) return;
             const normCode = String(targetCode).trim().toUpperCase();
             const parentKey = normCode.split('-')[0];
+
+            if (/^I\d+(?:-.+)?$/i.test(normCode) && !militaryDataLoaded) {
+                const ok = await loadMilitaryDataOnce(false);
+                if (ok) {
+                    showMilitaryLayer = true;
+                    updateMilitaryLayersVisibility();
+                }
+            }
 
             if (selectedGroupKey === parentKey && familyMembersMap[parentKey]) {
                 const member = familyMembersMap[parentKey].find(m => m.id === normCode);
@@ -1902,7 +2271,7 @@
                 });
             };
 
-            let cardHtml = `<div class="narrative-card">`;
+            let cardHtml = `<div class="narrative-card${isMilitaryFeature({ properties: { route_id: currentId || groupKey } }) ? ' military-card' : ''}">`;
             if (subBadgeTitle) {
                 cardHtml += `<div class="narrative-sub-header"><span class="route-badge">${escapeHtml(subBadgeTitle)}</span></div>`;
             }
@@ -1912,7 +2281,8 @@
                     cardHtml += `<div><b>📍 考據區間：</b>${formatInline(narObj.sectionText)}</div>`;
                 }
                 if (narObj.openDate) {
-                    cardHtml += `<div><b>🗓️ 通車日期：</b>${formatInline(narObj.openDate)}</div>`;
+                    const dateLabel = isMilitaryFeature({ properties: { route_id: currentId || groupKey } }) ? '🗓️ 存續年代：' : '🗓️ 通車日期：';
+                    cardHtml += `<div><b>${dateLabel}</b>${formatInline(narObj.openDate)}</div>`;
                 }
                 cardHtml += `</div>`;
             }
@@ -2124,6 +2494,10 @@
                 const lp = l.feature.properties || {};
                 if (lp.route_id === targetMember.id && l.getBounds) subBounds.extend(l.getBounds());
             });
+            militaryRouteLayers.forEach(l => {
+                const lp = l.feature.properties || {};
+                if (lp.route_id === targetMember.id && l.getBounds) subBounds.extend(l.getBounds());
+            });
             if (subBounds.isValid()) ensureRouteNotCoveredByDrawer(subBounds);
         };
 
@@ -2140,7 +2514,19 @@
             const masterFeat = masterRouteFeatureMap[groupKey] || feature;
 
             const badgeText = currentMember ? currentMember.badgeText : `${p.route_id || groupKey} ${p.line_type || '主線'}`.trim();
-            document.getElementById('drawer-badge').textContent = badgeText;
+            const isMil = isMilitaryFeature(feature);
+            const drawerHeaderEl = infoDrawer.querySelector('.drawer-header');
+            const badgeEl = document.getElementById('drawer-badge');
+            if (drawerHeaderEl) drawerHeaderEl.classList.toggle('military-theme', isMil);
+            if (isMil) {
+                badgeEl.style.background = '#fef3c7';
+                badgeEl.style.color = '#78350f';
+                badgeEl.textContent = `非營業線｜${badgeText}`;
+            } else {
+                badgeEl.style.background = '#fff';
+                badgeEl.style.color = '#1a237e';
+                badgeEl.textContent = badgeText;
+            }
 
             const customMapName = customNamesDict[currentId] || '';
             const subRefName = customMapName || ROUTE_CODE_REF_MAP[currentId] || (currentMember && !/^(主線|舊線|副線|支線)/.test(currentMember.lineType) ? currentMember.lineType : '');
@@ -2223,8 +2609,8 @@
             opsList.innerHTML = '';
             opsBlock.style.display = 'none';
 
-            const opsStr = (currentMember && currentMember.operators) || p.operators || (masterFeat.properties && masterFeat.properties.operators) || '';
-            const opsArr = opsStr ? opsStr.split('、').map(s => s.trim()).filter(Boolean) : [];
+            const opsStr = (currentMember && currentMember.operators) || p.operators || p.operator || (masterFeat.properties && (masterFeat.properties.operators || masterFeat.properties.operator)) || '';
+            const opsArr = opsStr ? opsStr.split(/[、／]/).map(s => s.trim()).filter(Boolean) : [];
 
             opsArr.forEach(opName => {
                 const chip = document.createElement('span');
@@ -2298,11 +2684,26 @@
                 `;
             });
 
-            document.getElementById('drawer-table-container').innerHTML = combinedHtml || '<div style="color:#777;">尚無詳細沿革紀錄</div>';
-            decorateHistoryTables();
+            const statsBlockEl = document.getElementById('drawer-stats-block');
+            if (isMil) {
+                if (statsBlockEl) statsBlockEl.style.display = 'none';
+                document.getElementById('drawer-table-container').innerHTML = '';
+            } else {
+                if (statsBlockEl) statsBlockEl.style.display = '';
+                document.getElementById('drawer-table-container').innerHTML = combinedHtml || '<div style="color:#777;">尚無詳細沿革紀錄</div>';
+                decorateHistoryTables();
+            }
 
             const summary = document.getElementById('drawer-summary');
             summary.innerHTML = '';
+
+            if (isMil) {
+                const milNotice = document.createElement('div');
+                milNotice.className = 'mil-notice-bar';
+                milNotice.style.width = '100%';
+                milNotice.innerHTML = `<b>🎖 非營業線前史參考圖層</b>：本線屬日治初期（${escapeHtml(p.period || '1895–1908')}）軍用／官設過渡輕便鐵道，未列入明治42年以後《臺灣總督府鐵道部年報》私設營業軌道統計。`;
+                summary.appendChild(milNotice);
+            }
 
             if (formattedGauge) {
                 const gaugePill = document.createElement('span');
@@ -2667,6 +3068,11 @@
 
             let groupBounds = L.latLngBounds();
             allRouteLayers.forEach(l => {
+                const lp = l.feature.properties || {};
+                const lKey = lp.parent_id || lp.route_id || lp.name;
+                if (lKey === selectedGroupKey && l.getBounds) groupBounds.extend(l.getBounds());
+            });
+            militaryRouteLayers.forEach(l => {
                 const lp = l.feature.properties || {};
                 const lKey = lp.parent_id || lp.route_id || lp.name;
                 if (lKey === selectedGroupKey && l.getBounds) groupBounds.extend(l.getBounds());
@@ -3038,7 +3444,7 @@
                     });
                 });
 
-                                /* ✨ 預先建立年份區間、業者集合與搜尋快取索引（將縮放篩選與打字搜尋降為 O(1) 零延遲） */
+                /* ✨ 預先建立年份區間、業者集合與搜尋快取索引（將縮放篩選與打字搜尋降為 O(1) 零延遲） */
                 routeFeaturesList.forEach(f => {
                     const p = f.properties || {};
                     const gk = p.parent_id || p.route_id || p.name;
@@ -3212,53 +3618,53 @@
         input.addEventListener('blur', () => syncDisplay());
 
         function convertTailoToneNumbers(input) {
-        if (!input) return '';
-        const toneMap = {
-            a: {2:'á',3:'à',5:'â',6:'ǎ',7:'ā',8:'a̍'},
-            A: {2:'Á',3:'À',5:'Â',6:'Ǎ',7:'Ā',8:'A̍'},
-            e: {2:'é',3:'è',5:'ê',6:'ě',7:'ē',8:'e̍'},
-            E: {2:'É',3:'È',5:'Ê',6:'Ě',7:'Ē',8:'E̍'},
-            i: {2:'í',3:'ì',5:'î',6:'ǐ',7:'ī',8:'i̍'},
-            I: {2:'Í',3:'Ì',5:'Î',6:'Ǐ',7:'Ī',8:'I̍'},
-            o: {2:'ó',3:'ò',5:'ô',6:'ǒ',7:'ō',8:'o̍'},
-            O: {2:'Ó',3:'Ò',5:'Ô',6:'Ǒ',7:'Ō',8:'O̍'},
-            u: {2:'ú',3:'ù',5:'û',6:'ǔ',7:'ū',8:'u̍'},
-            U: {2:'Ú',3:'Ù',5:'Û',6:'Ǔ',7:'Ū',8:'U̍'},
-            m: {2:'ḿ',3:'m̀',5:'m̂',6:'m̌',7:'m̄',8:'m̍'},
-            M: {2:'Ḿ',3:'M̀',5:'M̂',6:'M̌',7:'M̄',8:'M̍'},
-            n: {2:'ń',3:'ǹ',5:'n̂',6:'ň',7:'n̄',8:'n̍'},
-            N: {2:'Ń',3:'Ǹ',5:'N̂',6:'Ň',7:'N̄',8:'N̍'}
-        };
-        return String(input).replace(/([a-zA-Z]+)([1-8])/g, (full, syl, dStr) => {
-            if (!/[aeiou]|ng|m/i.test(syl)) return full;
-            const d = parseInt(dStr, 10);
-            if (d === 1 || d === 4) return syl;
-            const markAt = (idx) => {
-                const ch = syl[idx];
-                const rep = toneMap[ch] && toneMap[ch][d];
-                return rep ? syl.slice(0, idx) + rep + syl.slice(idx + 1) : syl;
+            if (!input) return '';
+            const toneMap = {
+                a: {2:'á',3:'à',5:'â',6:'ǎ',7:'ā',8:'a̍'},
+                A: {2:'Á',3:'À',5:'Â',6:'Ǎ',7:'Ā',8:'A̍'},
+                e: {2:'é',3:'è',5:'ê',6:'ě',7:'ē',8:'e̍'},
+                E: {2:'É',3:'È',5:'Ê',6:'Ě',7:'Ē',8:'E̍'},
+                i: {2:'í',3:'ì',5:'î',6:'ǐ',7:'ī',8:'i̍'},
+                I: {2:'Í',3:'Ì',5:'Î',6:'Ǐ',7:'Ī',8:'I̍'},
+                o: {2:'ó',3:'ò',5:'ô',6:'ǒ',7:'ō',8:'o̍'},
+                O: {2:'Ó',3:'Ò',5:'Ô',6:'Ǒ',7:'Ō',8:'O̍'},
+                u: {2:'ú',3:'ù',5:'û',6:'ǔ',7:'ū',8:'u̍'},
+                U: {2:'Ú',3:'Ù',5:'Û',6:'Ǔ',7:'Ū',8:'U̍'},
+                m: {2:'ḿ',3:'m̀',5:'m̂',6:'m̌',7:'m̄',8:'m̍'},
+                M: {2:'Ḿ',3:'M̀',5:'M̂',6:'M̌',7:'M̄',8:'M̍'},
+                n: {2:'ń',3:'ǹ',5:'n̂',6:'ň',7:'n̄',8:'n̍'},
+                N: {2:'Ń',3:'Ǹ',5:'N̂',6:'Ň',7:'N̄',8:'N̍'}
             };
-            const mOO = syl.match(/oo/i);
-            if (mOO) return markAt(mOO.index);
-            const mA = syl.match(/a/i);
-            if (mA) return markAt(mA.index);
-            const mE = syl.match(/e/i);
-            if (mE) return markAt(mE.index);
-            const mO = syl.match(/o/i);
-            if (mO) return markAt(mO.index);
-            const mUI = syl.match(/(?:ui|iu)/i);
-            if (mUI) return markAt(mUI.index + 1);
-            const mI = syl.match(/i/i);
-            if (mI) return markAt(mI.index);
-            const mU = syl.match(/u/i);
-            if (mU) return markAt(mU.index);
-            const mNG = syl.match(/ng/i);
-            if (mNG) return markAt(mNG.index);
-            const mM = syl.match(/m/i);
-            if (mM) return markAt(mM.index);
-            return full;
-        });
-    }
+            return String(input).replace(/([a-zA-Z]+)([1-8])/g, (full, syl, dStr) => {
+                if (!/[aeiou]|ng|m/i.test(syl)) return full;
+                const d = parseInt(dStr, 10);
+                if (d === 1 || d === 4) return syl;
+                const markAt = (idx) => {
+                    const ch = syl[idx];
+                    const rep = toneMap[ch] && toneMap[ch][d];
+                    return rep ? syl.slice(0, idx) + rep + syl.slice(idx + 1) : syl;
+                };
+                const mOO = syl.match(/oo/i);
+                if (mOO) return markAt(mOO.index);
+                const mA = syl.match(/a/i);
+                if (mA) return markAt(mA.index);
+                const mE = syl.match(/e/i);
+                if (mE) return markAt(mE.index);
+                const mO = syl.match(/o/i);
+                if (mO) return markAt(mO.index);
+                const mUI = syl.match(/(?:ui|iu)/i);
+                if (mUI) return markAt(mUI.index + 1);
+                const mI = syl.match(/i/i);
+                if (mI) return markAt(mI.index);
+                const mU = syl.match(/u/i);
+                if (mU) return markAt(mU.index);
+                const mNG = syl.match(/ng/i);
+                if (mNG) return markAt(mNG.index);
+                const mM = syl.match(/m/i);
+                if (mM) return markAt(mM.index);
+                return full;
+            });
+        }
 
         function normalizeSearchText(s) {
             return String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
@@ -3372,6 +3778,7 @@
 
             const baseList = window._sortedSearchableRoutes || searchableRoutes;
             const pool = baseList.filter(f =>
+                (!isMilitaryFeature(f) || showMilitaryLayer) &&
                 (currentFilterYear === 'all' || isRouteFeatureActiveInYear(f, currentFilterYear)) &&
                 (!onlyPhotoRoutes || hasRoutePhoto(f))
             );
@@ -3470,6 +3877,7 @@
                 .map(it => it.op);
 
             const stations = allStationLayers.filter(st =>
+                (!st._isMilitaryStation || showMilitaryLayer) &&
                 isStationFeatureActiveInYear(st.feature, currentFilterYear) &&
                 (st.feature._normName || '').includes(keyword)).slice(0, 30);
 
@@ -3521,7 +3929,7 @@
                     const groupKeys = f.properties._boundGroupKeys || [];
                     const ids = f.properties._boundRouteIds || [];
                     addSearchItem(
-                        `🚉 ${f.properties.name || '車站'}`,
+                        `${stLayer._isMilitaryStation ? '◆' : '🚉'} ${f.properties.name || '車站'}`,
                         groupKeys.length ? (routeKeyToNameMap[groupKeys[0]] || groupKeys[0]) : '',
                         () => {
                             closeSearchResults();
